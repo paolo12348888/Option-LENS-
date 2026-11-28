@@ -475,7 +475,7 @@ function stShow(j){
   h+=`<div class="card"><b>P&amp;L al variare dello shock</b>${stChart(j.curve,I.shock)}`;
   if(I.hedge!="none"&&I.hedge!="delta"){
     h+=`<div class="mut" style="margin-top:6px">Pareggio della copertura (guadagna più di quanto è costata): ${j.breakeven_shock==null?"non nel range testato":"intorno a "+n2(j.breakeven_shock*100)+"%"}. Punto peggiore: ${sg(j.worst_hedge_pnl)} con shock ${n2(j.worst_hedge_shock*100)}%.</div>`}
-  h+=`</div><div class="card"><b>Limiti del modello</b>${j.notes.map(x=>`<div class="mut">• ${x}</div>`).join("")}<div class="mut">• I dati CBOE ritardati non sono prezzi eseguibili. Strumento educativo, non consulenza finanziaria.</div></div>`;
+  h+=`</div><div class="card"><b>Limiti del modello</b>${j.notes.map(x=>`<div class="mut">• ${x}</div>`).join("")}<div class="mut">• I prezzi delle opzioni sono teorici (Black-Scholes), non le quotazioni della catena, e i dati di mercato sono ritardati: nulla qui è eseguibile così com'è. Strumento educativo, non consulenza finanziaria.</div></div>`;
   $("st_out").innerHTML=h}
 async function stRun(){
   const b=$("st_go"),v=id=>$(id).value.replace(",",".").trim();
