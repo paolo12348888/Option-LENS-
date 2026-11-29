@@ -339,6 +339,7 @@ function show(r,saved){
   {const S=(r.expiries||[]).map(e=>`<tr><td>${e.exp.slice(5)}<br><span class="mut">${e.dte} gg</span></td><td>${e.sd2_dn==null?"n/d":n2(e.sd2_dn)}</td><td>${e.sd1_dn==null?"n/d":n2(e.sd1_dn)}</td><td>${e.sd1_up==null?"n/d":n2(e.sd1_up)}</td><td>${e.sd2_up==null?"n/d":n2(e.sd2_up)}</td></tr>`).join("");
   h+=`<div class="card"><b>Prima e seconda deviazione standard</b><table><tr><th>Scadenza</th><th>-2σ</th><th>-1σ</th><th>+1σ</th><th>+2σ</th></tr>${S}</table>
   <div class="mut">Fasce di prezzo che il mercato, tramite la volatilità implicita (IV al denaro), considera plausibili fino a quella scadenza: prezzo × IV × √(giorni/365). Entro ±1σ dovrebbe stare circa il 68% dei casi, entro ±2σ circa il 95%, <b>se</b> la volatilità implicita è giusta e i prezzi seguono una curva a campana, cosa che nei crolli e nei gap non succede. Sono riferimenti statistici, non previsioni.</div></div>`}
+  h+=vcCard(r);
   h+=`<div class="card"><b>Scadenze</b><table><tr><th>Scadenza</th><th>IV ATM</th><th>Mov. atteso</th><th>Max pain</th><th>P/C vol</th></tr>`
    +r.expiries.map(e=>`<tr><td>${e.exp}<br><span class="mut">${e.dte} gg</span></td><td>${e.atm_iv==null?"n/d":n2(e.atm_iv)+"%"}</td><td>${e.move_pct==null?"n/d":"±"+n2(e.move_pct)+"%"}</td><td>${e.max_pain==null?"n/d":n2(e.max_pain)}</td><td>${e.cvol?n2(e.pvol/e.cvol):"n/d"}</td></tr>`).join("")
    +`</table><div class="mut">Movimento atteso = costo dello straddle sul prezzo: quanto il mercato "paga" per un movimento fino a quella scadenza.</div></div>`;
@@ -368,7 +369,7 @@ function show(r,saved){
 async function go(sym){
   sym=(sym||$("sym").value).trim().toUpperCase();$("sym").value=sym;drawFavs();
   $("err").textContent="";$("go").disabled=true;$("go").textContent="Scarico…";
-  try{const r=await api(sym);r.share=(r.call_premium+r.put_premium)>0?100*r.call_premium/(r.call_premium+r.put_premium):50;saveSnap(r);lsset("ol_last_"+sym,r);window.__exp=null;show(r);oiSave(r);alpFetch(sym);wyAuto(sym)}
+  try{const r=await api(sym);r.share=(r.call_premium+r.put_premium)>0?100*r.call_premium/(r.call_premium+r.put_premium):50;saveSnap(r);lsset("ol_last_"+sym,r);window.__exp=null;show(r);oiSave(r);vhSave(r);alpFetch(sym);wyAuto(sym);vcAuto(r)}
   catch(e){$("err").textContent=e.message;const old=ls("ol_last_"+sym,null);if(old){window.__exp=null;show(old,true)}}
   $("go").disabled=false;$("go").textContent="Analizza";
 }
@@ -489,6 +490,51 @@ async function wyAuto(sym){
     window.__wy[sym]=j.ok?{ok:true,j,at:Date.now()}:{ok:false,error:j.error,at:Date.now()}}
   catch(e){window.__wy[sym]={ok:false,error:"server non raggiungibile",at:Date.now()}}
   if(LAST&&LAST.symbol===sym)show(LAST)}
+
+/* contesto di volatilità: skew 25Δ, ali 10Δ, IV contro volatilità realizzata, frequenza dei movimenti oltre ±σ; percentili sullo storico salvato qui */
+window.__vc=window.__vc||{};
+const VHKEEP=120,VHSYMS=25;
+function vhStore(){return ls("ol_vh",{})}
+function vhSave(r){
+  const v=r.volctx;if(!v||v.atm_iv==null)return;
+  const all=vhStore(),s=all[r.symbol]||{};s[r.trade_date||r.asof]=[v.atm_iv,v.skew25,v.wing_put];
+  const ds=Object.keys(s).sort();while(ds.length>VHKEEP)delete s[ds.shift()];
+  delete all[r.symbol];all[r.symbol]=s;const ks=Object.keys(all);while(ks.length>VHSYMS)delete all[ks.shift()];
+  try{localStorage.setItem("ol_vh",JSON.stringify(all))}catch(e){}}
+function vhPct(r,i,val){
+  if(val==null)return null;const s=vhStore()[r.symbol]||{},cur=r.trade_date||r.asof;
+  const a=Object.keys(s).filter(d=>d<cur).map(d=>s[d][i]).filter(x=>x!=null);
+  if(a.length<10)return {n:a.length};return {n:a.length,p:Math.round(100*a.filter(x=>x<=val).length/a.length)}}
+async function vcAuto(r){
+  const sym=r.symbol;if(!META.ext||sym.startsWith("_"))return;const c=window.__vc[sym];if(c&&c.at&&Date.now()-c.at<300000)return;
+  const iv=r.volctx&&r.volctx.iv_front;
+  try{const x=await fetch("/api/volctx?symbol="+encodeURIComponent(sym)+(iv?"&iv="+iv:""),{headers:hdrs()}),j=await x.json();
+    window.__vc[sym]=j.ok?{ok:true,j,at:Date.now()}:{ok:false,error:j.error,at:Date.now()}}
+  catch(e){window.__vc[sym]={ok:false,error:"server non raggiungibile",at:Date.now()}}
+  if(LAST&&LAST.symbol===sym)show(LAST)}
+function vcCard(r){
+  const v=r.volctx;if(!v)return "";
+  const pc=(i,val)=>{const q=vhPct(r,i,val);return !q?"":q.p==null?` <span class="mut">(storico in costruzione: ${q.n}/10 giorni)</span>`:` <span class="mut">(più alto del ${q.p}% dei ${q.n} giorni salvati)</span>`};
+  const sg=x=>x==null?"n/d":(x>0?"+":"")+x.toFixed(1);
+  let b=`<div class="card"><b>Contesto di volatilità</b><div class="mut">Scadenza del ${v.exp.slice(5)} (${v.dte} gg), IV in %. Contesto statistico, non un segnale.</div>
+   <div class="row"><span>IV al denaro</span><b>${n2(v.atm_iv)}%</b></div>${pc(0,v.atm_iv)?`<div class="mut" style="margin-top:-4px">${pc(0,v.atm_iv)}</div>`:""}
+   <div class="row"><span>Skew 25Δ (put − call)</span><b>${sg(v.skew25)} pt</b></div>${v.skew25!=null?`<div class="mut" style="margin-top:-4px">${pc(1,v.skew25)}</div>`:""}
+   <div class="row"><span>Ala put 10Δ rispetto all'ATM</span><b>${sg(v.wing_put)} pt</b></div>${v.wing_put!=null?`<div class="mut" style="margin-top:-4px">${pc(2,v.wing_put)}</div>`:""}
+   <div class="row"><span>Ala call 10Δ rispetto all'ATM</span><b>${sg(v.wing_call)} pt</b></div>
+   <div class="row"><span>IV vicina meno IV a ~30 gg</span><b>${sg(v.term)} pt</b></div>
+   <div class="mut">${v.term!=null&&v.term>3?"IV vicina più alta di quella a 30 giorni (backwardation): il mercato teme qualcosa a breve. ":v.term!=null&&v.term<-3?"IV vicina più bassa di quella a 30 giorni: situazione tranquilla a breve. ":""}${v.skew25!=null&&v.skew25>8?"Skew alto: le put sono molto più care delle call, cioè il mercato paga molto la protezione dai ribassi.":v.skew25!=null&&v.skew25<2?"Skew basso: poca paura dei ribassi.":""}</div>`;
+  const X=window.__vc[r.symbol];
+  if(!X)b+=`<div class="mut" style="margin-top:6px">Sto leggendo la volatilità realizzata…</div>`;
+  else if(!X.ok)b+=`<div class="mut" style="margin-top:6px">Volatilità realizzata non disponibile: ${X.error||"errore"}</div>`;
+  else{const j=X.j,t=j.touch;
+    b+=`<div style="margin-top:8px"><b>IV contro movimenti reali</b></div>
+     <div class="row"><span>Volatilità realizzata 10 / 20 / 60 gg</span><b>${j.rv10==null?"n/d":n0(j.rv10)} / ${j.rv20==null?"n/d":n0(j.rv20)} / ${j.rv60==null?"n/d":n0(j.rv60)}%</b></div>
+     <div class="row"><span>Realizzata a 20 gg: percentile sull'anno</span><b>${j.rv20_pct==null?"n/d":j.rv20_pct+"°"}</b></div>
+     ${j.vrp==null?"":`<div class="row"><span>Premio IV − realizzata (20 gg)</span><b class="${j.vrp>=0?"ok":"bad"}">${sg(j.vrp)} pt (×${j.ratio})</b></div>`}
+     ${t?`<div class="row"><span>Chiusure oltre ±1σ (σ giorno ${t.sd_pct}%)</span><b>${t.f1}% <span class="mut">(atteso 32%, ${t.n1}/${t.n})</span></b></div>
+     <div class="row"><span>Chiusure oltre ±2σ</span><b>${t.f2}% <span class="mut">(atteso 4,6%, ${t.n2}/${t.n})</span></b></div>`:""}
+     ${(j.reads||[]).map(w=>`<div class="mut">• ${w}</div>`).join("")}`}
+  return b+`<div class="mut" style="margin-top:6px">Come leggerlo: un vantaggio statistico vale in media su molte operazioni, non sulla singola; vendere volatilità incassa spesso poco e perde raramente molto, e le perdite stanno proprio nelle code. Le percentuali oltre ±1σ/±2σ applicano la IV di oggi ai movimenti passati (la IV storica non è disponibile), quindi sono indicative; con pochi eventi oltre ±2σ sono poco affidabili. I percentili di IV e skew si costruiscono col tempo dai tuoi snapshot salvati in questo browser. Non è un consiglio finanziario.</div></div>`}
 
 /* giornata (intraday): VWAP, opening range, profilo, volume relativo + livelli opzioni */
 window.__id=window.__id||{};

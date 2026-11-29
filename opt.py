@@ -283,8 +283,98 @@ def analyse(doc, symbol, today=None):
             "call_premium": round(cprem), "put_premium": round(pprem),
             "expiries": per, "totals": totals, "intraday": intraday, "near_exp": near.isoformat(),
             "wall_calls": [{"k": c["k"], "oi": c["oi"]} for c in wall_c], "wall_puts": [{"k": c["k"], "oi": c["oi"]} for c in wall_p],
-            "unusual": unusual, "unusual_count": len(un), "by_exp": by_exp, "skew": skew, "gex": round(gex / 1e6, 1), "score": score, "label": label, "why": why,
+            "volctx": vol_context(cs, spot, asof, iv_front), "unusual": unusual, "unusual_count": len(un), "by_exp": by_exp, "skew": skew, "gex": round(gex / 1e6, 1), "score": score, "label": label, "why": why,
             "contracts": len(cs)}
+
+
+def vol_context(cs, spot, asof, iv_front=None):
+    """Contesto di volatilità da una scadenza di circa 30 giorni: IV al denaro, skew a 25 delta, ali a 10 delta, struttura a termine.
+    Non ricostruisce la densità implicita (troppo rumorosa agli estremi): confronta solo le IV di strike scelti per delta."""
+    exps = sorted({c["exp"] for c in cs if (c["exp"] - asof).days >= 7})
+    if not exps:
+        exps = sorted({c["exp"] for c in cs if (c["exp"] - asof).days >= 2})
+    if not exps:
+        return None
+    e = min(exps, key=lambda x: abs((x - asof).days - 30))
+    ec = [c for c in cs if c["exp"] == e and c["iv"] > 0]
+    calls = {c["k"]: c for c in ec if c["type"] == "C"}; puts = {c["k"]: c for c in ec if c["type"] == "P"}
+    both = sorted(set(calls) & set(puts), key=lambda k: abs(k - spot))
+    if not both:
+        return None
+    k = both[0]
+    atm = 100 * (calls[k]["iv"] + puts[k]["iv"]) / 2
+    # CBOE dà iv in decimali (0.45) o in percentuale? analyse() la usa come 100*media: quindi decimali.
+
+    def at_delta(kind, target, tol):
+        cand = [c for c in ec if c["type"] == kind and c["delta"] != 0 and abs(abs(c["delta"]) - target) <= tol]
+        if not cand:
+            return None
+        c = min(cand, key=lambda c: abs(abs(c["delta"]) - target))
+        return {"k": c["k"], "iv": round(100 * c["iv"], 1), "delta": round(abs(c["delta"]), 2)}
+    p25, c25 = at_delta("P", 0.25, 0.10), at_delta("C", 0.25, 0.10)
+    p10, c10 = at_delta("P", 0.10, 0.06), at_delta("C", 0.10, 0.06)
+    out = {"exp": e.isoformat(), "dte": (e - asof).days, "atm_iv": round(atm, 1), "iv_front": iv_front,
+           "p25": p25, "c25": c25, "p10": p10, "c10": c10,
+           "skew25": round(p25["iv"] - c25["iv"], 1) if p25 and c25 else None,
+           "wing_put": round(p10["iv"] - atm, 1) if p10 else None,
+           "wing_call": round(c10["iv"] - atm, 1) if c10 else None,
+           "term": round(iv_front - atm, 1) if iv_front else None}
+    return out
+
+
+def realized_context(bars, iv_pct):
+    """bars: barre giornaliere {t,c} crescenti. iv_pct: IV (in %) della scadenza vicina, usata per la deviazione di un giorno.
+    Volatilità realizzata, premio di volatilità e frequenza con cui il titolo ha davvero superato ±1σ e ±2σ giornaliere."""
+    c = [float(b["c"]) for b in bars if b.get("c")]
+    if len(c) < 30:
+        raise ValueError("Servono almeno 30 barre giornaliere per calcolare la volatilità realizzata.")
+    r = [math.log(c[i] / c[i - 1]) for i in range(1, len(c))]
+    sr = [c[i] / c[i - 1] - 1 for i in range(1, len(c))]
+
+    def rv(x):
+        if len(x) < 5:
+            return None
+        m = sum(x) / len(x)
+        return 100 * math.sqrt(sum((v - m) ** 2 for v in x) / (len(x) - 1)) * math.sqrt(252)
+    rv10, rv20, rv60, rvy = rv(r[-10:]), rv(r[-20:]), rv(r[-60:]), rv(r[-250:])
+    roll = [rv(r[i - 20:i]) for i in range(20, len(r) + 1)]
+    pct = None
+    if len(roll) >= 100:
+        pct = round(100 * sum(1 for v in roll[:-1] if v <= roll[-1]) / (len(roll) - 1))
+    out = {"n_bars": len(c), "rv10": round(rv10, 1) if rv10 else None, "rv20": round(rv20, 1) if rv20 else None,
+           "rv60": round(rv60, 1) if rv60 else None, "rv_year": round(rvy, 1) if rvy else None, "rv20_pct": pct,
+           "iv": iv_pct, "vrp": None, "ratio": None, "touch": None, "reads": []}
+    if iv_pct and rv20:
+        out["vrp"] = round(iv_pct - rv20, 1); out["ratio"] = round(iv_pct / rv20, 2)
+    if iv_pct:
+        sd = iv_pct / 100 / math.sqrt(252)
+        w = sr[-250:]; n = len(w)
+        n1 = sum(1 for v in w if abs(v) > sd); n2 = sum(1 for v in w if abs(v) > 2 * sd)
+        nd = sum(1 for v in w if v < -2 * sd)
+        out["touch"] = {"n": n, "sd_pct": round(100 * sd, 2), "n1": n1, "n2": n2, "n2_down": nd, "f1": round(100 * n1 / n, 1), "f2": round(100 * n2 / n, 1),
+                        "exp1": 31.7, "exp2": 4.6}
+    rd = out["reads"]
+    if out["ratio"] is not None:
+        q = out["ratio"]
+        if q >= 1.3:
+            rd.append("La IV (%.0f%%) è %.1f volte la volatilità realizzata a 20 giorni (%.0f%%): il mercato paga un premio alto rispetto a quanto il titolo si è mosso. Storicamente è la situazione più favorevole a chi vende opzioni, ma può anche anticipare un evento (earnings, notizie)." % (iv_pct, q, rv20))
+        elif q <= 0.95:
+            rd.append("La IV (%.0f%%) è sotto la volatilità realizzata a 20 giorni (%.0f%%): le opzioni costano poco rispetto ai movimenti recenti, il premio incassato da chi vende è sottile." % (iv_pct, rv20))
+        else:
+            rd.append("La IV (%.0f%%) è vicina alla volatilità realizzata a 20 giorni (%.0f%%): premio nella norma, nessun eccesso evidente." % (iv_pct, rv20))
+    t = out["touch"]
+    if t:
+        if t["f1"] >= 31.7 + 8:
+            rd.append("Negli ultimi %d giorni il titolo ha chiuso oltre ±1σ il %.0f%% delle volte (atteso circa 32%%): con la IV di oggi i movimenti recenti sarebbero stati sottostimati." % (t["n"], t["f1"]))
+        elif t["f1"] <= 31.7 - 8:
+            rd.append("Negli ultimi %d giorni il titolo ha chiuso oltre ±1σ solo il %.0f%% delle volte (atteso circa 32%%): con la IV di oggi i movimenti sarebbero stati sovrastimati." % (t["n"], t["f1"]))
+        else:
+            rd.append("Chiusure oltre ±1σ negli ultimi %d giorni: %.0f%% (atteso circa 32%%): in linea." % (t["n"], t["f1"]))
+        if t["n2"] > 0 and t["f2"] > 4.6 * 1.6:
+            rd.append("Oltre ±2σ: %d casi su %d (%.1f%%, atteso 4,6%%): le code sono state più pesanti della curva a campana." % (t["n2"], t["n"], t["f2"]))
+        elif t["n2"] < 5:
+            rd.append("Oltre ±2σ: %d casi su %d. Sono pochi eventi, quindi questa percentuale è poco affidabile." % (t["n2"], t["n"]))
+    return out
 
 
 # ---------------------------------------------------------------------------------------------------------------------

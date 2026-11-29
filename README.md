@@ -5,6 +5,7 @@ Strumento educativo, non consulenza finanziaria.
 
 ## Schede
 - **Giornata (intraday)**: nella modalità Intraday, VWAP, opening range, volume profile (POC/value area), RVOL, tipo di giornata e confronto con i livelli delle opzioni, da barre Alpaca a 5 minuti (ritardo ~15 min). È contesto, non segnale. Test: `python3 test_id.py`.
+- **Contesto di volatilità** (in Analisi, sotto le deviazioni standard): IV al denaro, skew a 25 delta, ali a 10 delta, struttura a termine, volatilità realizzata (Alpaca, barre giornaliere), premio IV − realizzata e frequenza reale delle chiusure oltre ±1σ/±2σ. I percentili di IV e skew si costruiscono dagli snapshot salvati nel browser (servono 10 giorni). È contesto statistico, non un segnale. Test: `python3 test_vc.py`.
 - **Analisi**: lettura put/call, livelli per scadenza (put wall, call wall, max pain, zero gamma, ±1σ/±2σ), modalità *Intraday* (strike vicini, riga "Insieme" sulle scadenze entro 7 giorni) o *Catena completa*, variazione dell'open interest rispetto alla seduta precedente, attività insolita, tabella strike.
 - **Pre-apertura** (dentro l'Analisi): prezzo pre-market/after-hours da Alpaca (SIP ritardato di 15 minuti), gap in % e in σ rispetto ai livelli; i dati più vecchi di 2 ore vengono scartati. I prezzi del broker inseriti a mano hanno la precedenza.
 - **Scanner**: lista di titoli con lettura e filtri.

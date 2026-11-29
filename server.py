@@ -450,6 +450,51 @@ def wyckoff_query(sym):
     return res
 
 
+# ---------- Contesto di volatilità: volatilità realizzata e frequenza reale dei movimenti oltre ±σ ----------
+VC_CACHE = {}
+
+
+def volctx_query(sym, iv=None):
+    sym = sym.strip().upper()
+    if not re.match(r"^[A-Z.\-]{1,10}$", sym):
+        raise ValueError("Simbolo non valido: per ora funzionano i titoli e gli ETF, non gli indici.")
+    if iv is not None and not (3 <= iv <= 400):
+        iv = None
+    if DEMO:
+        return opt.realized_context(_demo_wy_bars(sym), iv)
+    if not (ALPACA_ID and ALPACA_SECRET):
+        raise ValueError("Alpaca non è configurato sul server.")
+    now = time.time(); c = VC_CACHE.get(sym)
+    if c and now - c[0] < 600:
+        return opt.realized_context(c[1], iv)
+    end = datetime.datetime.fromtimestamp(now - 16 * 60, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    st = datetime.datetime.fromtimestamp(now - 400 * 86400, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    bars, token = [], None
+    try:
+        for _ in range(4):
+            p = {"symbols": sym, "timeframe": "1Day", "start": st, "end": end, "limit": 10000, "feed": "sip", "adjustment": "split", "sort": "asc"}
+            if token: p["page_token"] = token
+            j = _alp_get("/v2/stocks/bars", p)
+            bars.extend((j.get("bars") or {}).get(sym) or [])
+            token = j.get("next_page_token")
+            if not token: break
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403): raise ValueError("Alpaca ha rifiutato le chiavi o il piano non include questi dati.")
+        if e.code == 429: raise ValueError("Alpaca: troppe richieste, riprova tra poco.")
+        raise ValueError("Alpaca ha risposto %s." % e.code)
+    except Exception:
+        raise ValueError("Alpaca non raggiungibile.")
+    if not bars: raise ValueError("Alpaca non ha dati giornalieri per %s." % sym)
+    last = datetime.datetime.fromisoformat(bars[-1]["t"].replace("Z", "+00:00")).astimezone(datetime.timezone.utc)
+    nowu = datetime.datetime.fromtimestamp(now, datetime.timezone.utc)
+    et_now = nowu + datetime.timedelta(hours=et_offset_hours(nowu))
+    if (last + datetime.timedelta(hours=et_offset_hours(last))).date() == et_now.date() and et_now.hour * 60 + et_now.minute < 16 * 60 + 20:
+        bars = bars[:-1]                                   # barra di oggi parziale: esclusa
+    VC_CACHE[sym] = (now, bars)
+    if len(VC_CACHE) > 200: VC_CACHE.clear()
+    return opt.realized_context(bars, iv)
+
+
 # ---------- Giornata (intraday): barre da 5 minuti Alpaca SIP ritardate di 15 minuti ----------
 ID_CACHE = {}
 
@@ -606,6 +651,19 @@ class H(BaseHTTPRequestHandler):
             m = re.search(r"(?:^|&)symbol=([^&]*)", qs)
             try:
                 return self.send(200, json.dumps(dict(wyckoff_query(urllib.parse.unquote(m.group(1)) if m else ""), ok=True)))
+            except ValueError as e:
+                return self.send(200, json.dumps({"ok": False, "error": str(e)}))
+            except Exception as e:
+                return self.send(200, json.dumps({"ok": False, "error": "Errore interno: %s" % type(e).__name__}))
+        if path == "/api/volctx":
+            if PASSWORD and self.headers.get("X-Pass", "") != PASSWORD:
+                return self.send(401, json.dumps({"error": "Password errata."}))
+            if too_many(self.ip()):
+                return self.send(429, json.dumps({"error": "Troppe richieste: aspetta un minuto."}))
+            m = re.search(r"(?:^|&)symbol=([^&]*)", qs); m2 = re.search(r"(?:^|&)iv=([0-9.]+)", qs)
+            try:
+                iv = float(m2.group(1)) if m2 else None
+                return self.send(200, json.dumps(dict(volctx_query(urllib.parse.unquote(m.group(1)) if m else "", iv), ok=True)))
             except ValueError as e:
                 return self.send(200, json.dumps({"ok": False, "error": str(e)}))
             except Exception as e:
