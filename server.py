@@ -392,6 +392,64 @@ def stress_query(qs):
     return res
 
 
+# ---------- Flussi (Wyckoff/VSA): barre giornaliere Alpaca SIP, volume consolidato ----------
+WY_CACHE = {}
+
+
+def _demo_wy_bars(sym):
+    import random as _r
+    _r.seed(sum(ord(ch) for ch in sym)); bars, p = [], 100.0
+    for i in range(160):
+        o = p; ch = _r.uniform(-0.012, 0.012) + (-0.004 if i < 100 else 0.006); c = o * (1 + ch)
+        h, l = max(o, c) * (1 + _r.uniform(0, 0.006)), min(o, c) * (1 - _r.uniform(0, 0.006)); v = _r.randint(800_000, 1_400_000)
+        if i == 100: l, c, v = l * 0.97, o * 1.004, 3_200_000            # finto minimo con volume alto (spring)
+        bars.append({"t": (datetime.date(2026, 6, 1) + datetime.timedelta(days=i)).isoformat() + "T05:00:00Z", "o": o, "h": h, "l": l, "c": c, "v": v}); p = c
+    return bars
+
+
+def wyckoff_query(sym):
+    sym = sym.strip().upper()
+    if not re.match(r"^[A-Z.\-]{1,10}$", sym):
+        raise ValueError("Simbolo non valido: per ora funzionano i titoli e gli ETF, non gli indici.")
+    if DEMO:
+        return opt.wyckoff(_demo_wy_bars(sym), _demo_wy_bars("SPY"), sym)
+    if not (ALPACA_ID and ALPACA_SECRET):
+        raise ValueError("Alpaca non è configurato sul server.")
+    now = time.time(); c = WY_CACHE.get(sym)
+    if c and now - c[0] < 600: return c[1]
+    end = datetime.datetime.fromtimestamp(now - 16 * 60, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    st = datetime.datetime.fromtimestamp(now - 330 * 86400, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    syms = [sym] if sym == "SPY" else [sym, "SPY"]
+    bars, token = {}, None
+    try:
+        for _ in range(6):
+            p = {"symbols": ",".join(syms), "timeframe": "1Day", "start": st, "end": end, "limit": 10000, "feed": "sip", "adjustment": "split", "sort": "asc"}
+            if token: p["page_token"] = token
+            j = _alp_get("/v2/stocks/bars", p)
+            for k, v in (j.get("bars") or {}).items(): bars.setdefault(k, []).extend(v)
+            token = j.get("next_page_token")
+            if not token: break
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403): raise ValueError("Alpaca ha rifiutato le chiavi o il piano non include questi dati.")
+        if e.code == 429: raise ValueError("Alpaca: troppe richieste, riprova tra poco.")
+        raise ValueError("Alpaca ha risposto %s." % e.code)
+    except Exception:
+        raise ValueError("Alpaca non raggiungibile.")
+    mine = bars.get(sym) or []
+    if not mine: raise ValueError("Alpaca non ha dati giornalieri per %s." % sym)
+    # esclude la barra di oggi se la seduta americana non è ancora chiusa (sarebbe parziale)
+    last = datetime.datetime.fromisoformat(mine[-1]["t"].replace("Z", "+00:00")).astimezone(datetime.timezone.utc)
+    nowu = datetime.datetime.fromtimestamp(now, datetime.timezone.utc)
+    et_now = nowu + datetime.timedelta(hours=et_offset_hours(nowu))
+    if (last + datetime.timedelta(hours=et_offset_hours(last))).date() == et_now.date() and et_now.hour * 60 + et_now.minute < 16 * 60 + 20:
+        mine = mine[:-1]; bars[sym] = mine
+        if bars.get("SPY") and sym != "SPY": bars["SPY"] = bars["SPY"][:-1]
+    res = opt.wyckoff(mine, bars.get("SPY") if sym != "SPY" else None, sym)
+    WY_CACHE[sym] = (now, res)
+    if len(WY_CACHE) > 200: WY_CACHE.clear()
+    return res
+
+
 def too_many(ip):
     now = time.time()
     with HLOCK:
@@ -481,6 +539,18 @@ class H(BaseHTTPRequestHandler):
                 return self.send(429, json.dumps({"error": "Troppe richieste: aspetta un minuto."}))
             try:
                 return self.send(200, json.dumps(rotation()))
+            except ValueError as e:
+                return self.send(200, json.dumps({"ok": False, "error": str(e)}))
+            except Exception as e:
+                return self.send(200, json.dumps({"ok": False, "error": "Errore interno: %s" % type(e).__name__}))
+        if path == "/api/wyckoff":
+            if PASSWORD and self.headers.get("X-Pass", "") != PASSWORD:
+                return self.send(401, json.dumps({"error": "Password errata."}))
+            if too_many(self.ip()):
+                return self.send(429, json.dumps({"error": "Troppe richieste: aspetta un minuto."}))
+            m = re.search(r"(?:^|&)symbol=([^&]*)", qs)
+            try:
+                return self.send(200, json.dumps(dict(wyckoff_query(urllib.parse.unquote(m.group(1)) if m else ""), ok=True)))
             except ValueError as e:
                 return self.send(200, json.dumps({"ok": False, "error": str(e)}))
             except Exception as e:

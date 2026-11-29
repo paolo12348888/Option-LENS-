@@ -444,3 +444,104 @@ def simulate_crash_rebalance(spot, shares, iv, shock, iv_jump=0.15, hedge="bps",
              "cash_left": round(left, 2), "equity": round(equity, 2), "recovery_price": round(recov, 2),
              "recovery_price_unhedged": round(spot, 2)}],
         "position": pos, "leverage": lev, "warnings": warns, "curve": curve, "breakeven_shock": be, "worst_hedge_shock": round(worst[0], 4), "worst_hedge_pnl": round(worst[1], 2), "notes": notes}
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Flussi: lettura in stile Wyckoff / VSA (volume, ampiezza della barra, posizione della chiusura) su barre giornaliere.
+# È una stima dal comportamento di prezzo e volume: non vede cosa fanno davvero i grandi fondi.
+# ---------------------------------------------------------------------------------------------------------------------
+WY_LABEL = {
+    "SC": ("Climax di vendita", 1.0), "BC": ("Climax di acquisto", -1.0),
+    "ABS_UP": ("Assorbimento dell'offerta", 1.0), "ABS_DN": ("Assorbimento della domanda", -1.0),
+    "SPRING": ("Spring (falsa rottura al ribasso)", 1.0), "UPTHRUST": ("Upthrust (falsa rottura al rialzo)", -1.0),
+    "SOS": ("Segno di forza (rottura con volume)", 1.0), "SOW": ("Segno di debolezza (rottura con volume)", -1.0),
+    "NO_SUPPLY": ("Assenza di offerta", 0.5), "NO_DEMAND": ("Assenza di domanda", -0.5)}
+
+
+def _mean(a):
+    return sum(a) / len(a) if a else 0.0
+
+
+def wyckoff(bars, bench=None, symbol=""):
+    """bars: [{t,o,h,l,c,v}] in ordine di data crescente (barre giornaliere complete). bench: stesse barre di un indice di confronto."""
+    b = [x for x in (bars or []) if x.get("h") is not None and x.get("v") is not None]
+    n = len(b)
+    if n < 70:
+        raise ValueError("Servono almeno 70 sedute di storico per questa lettura (trovate %d)." % n)
+    o, h, l, c, v = ([float(x[k]) for x in b] for k in ("o", "h", "l", "c", "v"))
+    d = [x["t"][:10] for x in b]
+    spread = [h[i] - l[i] for i in range(n)]
+    ev = []
+    start = max(21, n - 60)
+    for i in range(start, n):
+        av, asd = _mean(v[i - 20:i]), _mean(spread[i - 20:i])
+        if av <= 0 or asd <= 0: continue
+        vr, sr = v[i] / av, spread[i] / asd
+        cp = (c[i] - l[i]) / spread[i] if spread[i] > 0 else 0.5
+        pr = c[i - 1] / c[i - 11] - 1 if i >= 11 else 0.0           # andamento delle 10 sedute precedenti
+        sup, res = min(l[i - 20:i]), max(h[i - 20:i])
+        up, dn = c[i] > c[i - 1], c[i] < c[i - 1]
+        k = None
+        if dn and vr >= 2.0 and sr >= 1.3 and cp >= 0.35 and pr < -0.03: k = "SC"
+        elif up and vr >= 2.0 and sr >= 1.3 and cp <= 0.65 and pr > 0.03: k = "BC"
+        elif l[i] < sup and c[i] > sup and cp >= 0.5 and vr >= 1.0: k = "SPRING"
+        elif h[i] > res and c[i] < res and cp <= 0.5 and vr >= 1.0: k = "UPTHRUST"
+        elif up and sr >= 1.3 and vr >= 1.5 and cp >= 0.7 and c[i] > max(h[i - 20:i - 1]): k = "SOS"
+        elif dn and sr >= 1.3 and vr >= 1.5 and cp <= 0.3 and c[i] < min(l[i - 20:i - 1]): k = "SOW"
+        elif vr >= 1.6 and sr <= 0.9 and cp >= 0.5 and pr < -0.02: k = "ABS_UP"
+        elif vr >= 1.6 and sr <= 0.9 and cp <= 0.5 and pr > 0.02: k = "ABS_DN"
+        elif dn and sr <= 0.8 and vr < 0.9 and v[i] < min(v[i - 1], v[i - 2]) and pr < 0: k = "NO_SUPPLY"
+        elif up and sr <= 0.8 and vr < 0.9 and v[i] < min(v[i - 1], v[i - 2]) and pr > 0: k = "NO_DEMAND"
+        if k:
+            ev.append({"i": i, "d": d[i], "kind": k, "label": WY_LABEL[k][0], "bias": 1 if WY_LABEL[k][1] > 0 else -1,
+                       "w": WY_LABEL[k][1], "vr": round(vr, 2), "sr": round(sr, 2), "cp": round(cp, 2), "price": round(c[i], 2),
+                       "age": n - 1 - i})
+    score = sum(e["w"] * (0.93 ** e["age"]) for e in ev if e["age"] <= 30)
+    # flusso di denaro: Chaikin A/D e quota di volume sulle sedute rialziste
+    clv = [((c[i] - l[i]) - (h[i] - c[i])) / spread[i] if spread[i] > 0 else 0.0 for i in range(n)]
+    adl, run = [], 0.0
+    for i in range(n):
+        run += clv[i] * v[i]; adl.append(run)
+    av20 = _mean(v[-20:]) or 1.0
+    adl20 = (adl[-1] - adl[-21]) / (av20 * 20)                      # circa tra -1 e +1
+    ret20 = c[-1] / c[-21] - 1
+    upv = sum(v[i] for i in range(n - 20, n) if c[i] > c[i - 1]); dnv = sum(v[i] for i in range(n - 20, n) if c[i] < c[i - 1])
+    upshare = upv / (upv + dnv) if (upv + dnv) > 0 else 0.5
+    rs20 = None
+    if bench and len(bench) >= 21:
+        bc = [float(x["c"]) for x in bench]; rs20 = ret20 - (bc[-1] / bc[-21] - 1)
+    hid = "acc" if (ret20 < -0.02 and adl20 > 0.08) else "dist" if (ret20 > 0.02 and adl20 < -0.08) else None
+    sma20, sma50 = _mean(c[-20:]), _mean(c[-50:])
+    lo60, hi60 = min(l[-60:]), max(h[-60:])
+    pos = (c[-1] - lo60) / (hi60 - lo60) if hi60 > lo60 else 0.5
+    trend = "su" if (c[-1] > sma50 and sma20 > sma50) else "giu" if (c[-1] < sma50 and sma20 < sma50) else "misto"
+    sc = score + (1.0 if hid == "acc" else -1.0 if hid == "dist" else 0.0)
+    if trend == "su":
+        phase = "Distribuzione (possibile)" if (sc <= -1.0 and pos > 0.6) else "Rialzo con segnali di debolezza" if sc <= -1.0 else "Rialzo (markup)"
+    elif trend == "giu":
+        phase = "Accumulazione (possibile)" if (sc >= 1.0 and pos < 0.4) else "Ribasso con segnali di forza" if sc >= 1.0 else "Ribasso (markdown)"
+    else:
+        phase = "Accumulazione (possibile)" if sc >= 1.0 else "Distribuzione (possibile)" if sc <= -1.0 else "Intervallo laterale / indefinito"
+    bias = "rialzista" if sc >= 1.0 else "ribassista" if sc <= -1.0 else "neutro"
+    reasons = []
+    recent = [e for e in ev if e["age"] <= 30]
+    for e in sorted(recent, key=lambda x: x["age"])[:4]:
+        reasons.append("%s il %s (volume %.1f× la media, barra %.1f× il normale)" % (e["label"], e["d"][5:], e["vr"], e["sr"]))
+    if hid == "acc": reasons.append("Il prezzo scende (%.1f%% in 20 sedute) ma il flusso A/D sale: possibile accumulazione nascosta." % (ret20 * 100))
+    if hid == "dist": reasons.append("Il prezzo sale (+%.1f%% in 20 sedute) ma il flusso A/D scende: possibile distribuzione nascosta." % (ret20 * 100))
+    reasons.append("Volume sulle sedute rialziste: %d%% del totale delle ultime 20." % round(upshare * 100))
+    if rs20 is not None: reasons.append("Rispetto all'S&P 500 (20 sedute): %+.1f punti." % (rs20 * 100))
+    same = sum(1 for e in recent if e["bias"] == (1 if sc > 0 else -1)) + (1 if hid else 0) + \
+        (1 if (sc > 0 and upshare > 0.55) or (sc < 0 and upshare < 0.45) else 0) + (1 if rs20 is not None and ((sc > 0 and rs20 > 0.02) or (sc < 0 and rs20 < -0.02)) else 0)
+    conf = "bassa" if bias == "neutro" or same < 2 else "media" if same < 4 else "alta"
+    k0 = max(0, n - 90)
+    series = [{"d": d[i], "c": round(c[i], 2), "h": round(h[i], 2), "l": round(l[i], 2), "v": int(v[i]), "up": 1 if c[i] >= o[i] else 0,
+               "adl": round(adl[i] - adl[k0], 0)} for i in range(k0, n)]
+    s50 = [round(_mean(c[max(0, i - 49):i + 1]), 2) for i in range(k0, n)]
+    for i, x in enumerate(series): x["s50"] = s50[i]
+    return {"symbol": symbol, "asof": d[-1], "price": round(c[-1], 2), "phase": phase, "bias": bias, "confidence": conf, "score": round(sc, 2),
+            "trend": trend, "pos60": round(pos * 100), "reasons": reasons,
+            "events": [{k: e[k] for k in ("d", "kind", "label", "bias", "vr", "sr", "price", "age")} for e in sorted(ev, key=lambda x: x["age"])[:10]],
+            "flow": {"ret20": round(ret20 * 100, 2), "adl20": round(adl20, 3), "up_share": round(upshare * 100), "rs20": None if rs20 is None else round(rs20 * 100, 2),
+                     "vol_last": round(v[-1] / (_mean(v[-21:-1]) or 1), 2)},
+            "series": series}

@@ -35,7 +35,7 @@ svg{width:100%;height:auto;display:block} .age{font-size:12px}
 <h1><span>OptionsLens</span><small>v1.0 · <a href="#" id="thm" style="color:var(--mut)">tema</a></small></h1>
 <div class="mut">Cosa fanno le opzioni di un titolo: volumi, premi, muri di open interest, volatilità, attività insolita. Dati CBOE ritardati di circa 15 minuti, ultima sessione disponibile.</div>
 <div class="card" id="pwbox" style="display:none"><label>Password</label><input id="pw" type="password"></div>
-<div class="tabs"><button id="t1" class="on">Analisi</button><button id="t2">Scanner</button><button id="t3">Rotazione</button><button id="t4">Stress</button></div>
+<div class="tabs"><button id="t1" class="on">Analisi</button><button id="t2">Scanner</button><button id="t3">Rotazione</button><button id="t4">Stress</button><button id="t5">Flussi</button></div>
 
 <div id="p1">
   <div class="card">
@@ -52,6 +52,14 @@ svg{width:100%;height:auto;display:block} .age{font-size:12px}
   <div class="mut">Confronta la tecnologia con gli altri settori e con i titoli di Stato su 1, 5 e 20 sedute. Dati Alpaca ritardati di 15 minuti. È un indizio statistico, non la prova di cosa fanno i grandi fondi.</div>
   <button id="rotgo">Aggiorna</button><div id="roterr" class="bad"></div></div>
   <div id="rotout"></div>
+</div>
+
+<div id="p5" style="display:none">
+  <div class="card"><b>Flussi: lettura in stile Wyckoff</b>
+  <div class="mut">Guarda volume, ampiezza e chiusura di ogni seduta (barre giornaliere Alpaca, volume di tutte le borse) per stimare se i grandi operatori stanno accumulando o distribuendo. È una stima dal comportamento del prezzo: non vede cosa fanno davvero i fondi.</div>
+  <label>Titolo o ETF (es. NVDA, QQQ)</label><input id="wy_sym" autocapitalize="characters">
+  <button id="wy_go">Analizza i flussi</button><div id="wy_err" class="bad"></div></div>
+  <div id="wy_out"></div>
 </div>
 
 <div id="p4" style="display:none">
@@ -298,6 +306,7 @@ function show(r,saved){
    <div class="big ${c}">Lettura: ${r.label}</div>
    ${r.why.map(w=>`<div class="mut">• ${w}</div>`).join("")||'<div class="mut">Pochi scambi per trarre una lettura.</div>'}</div>`;
   h+=pmCard(r);
+  h+=wyCard(r);
   h+=`<div class="card"><b>Chi sta scambiando cosa</b>
    <div class="row"><span>Volume call / put</span><b>${n0(r.cvol)} / ${n0(r.pvol)}</b></div>
    <div class="row"><span>Rapporto put/call sui volumi</span><b>${n2(r.pc_vol)}</b></div>
@@ -350,6 +359,7 @@ function show(r,saved){
   <p><b>Modalità intraday</b>: considera solo le scadenze entro 7 giorni (al massimo 5) e gli strike entro ±2σ di una giornata di borsa dal prezzo (tra 2% e 10%). Serve a vedere i livelli che contano nella giornata, ma i risultati valgono solo dentro quella finestra; il max pain resta sulla catena intera.</p>
   <p>Tutti questi livelli sono riferimenti basati su dati ritardati e su ipotesi: non sono previsioni né consulenza finanziaria.</p></div></details></div>`;
   $("out").innerHTML=h+`</div>`+DEF;
+  const wo=$("wy_open");if(wo)wo.onclick=()=>{$("wy_sym").value=r.symbol;tab(5);wyShow(window.__wy[r.symbol].j)};
   const pa=$("pmalp");if(pa)pa.onclick=()=>{lsset("ol_pm_"+r.symbol,{ref:"",pm:""});alpFetch(r.symbol,true)};
   const pg=$("pmgo");if(pg)pg.onclick=()=>{lsset("ol_pm_"+r.symbol,{ref:$("pmref").value.trim(),pm:$("pmpx").value.trim()});show(LAST,saved)};
   const es=$("expsel");if(es)es.onchange=()=>{window.__exp=es.value;show(LAST,saved)};
@@ -357,7 +367,7 @@ function show(r,saved){
 async function go(sym){
   sym=(sym||$("sym").value).trim().toUpperCase();$("sym").value=sym;drawFavs();
   $("err").textContent="";$("go").disabled=true;$("go").textContent="Scarico…";
-  try{const r=await api(sym);r.share=(r.call_premium+r.put_premium)>0?100*r.call_premium/(r.call_premium+r.put_premium):50;saveSnap(r);lsset("ol_last_"+sym,r);window.__exp=null;show(r);oiSave(r);alpFetch(sym)}
+  try{const r=await api(sym);r.share=(r.call_premium+r.put_premium)>0?100*r.call_premium/(r.call_premium+r.put_premium):50;saveSnap(r);lsset("ol_last_"+sym,r);window.__exp=null;show(r);oiSave(r);alpFetch(sym);wyAuto(sym)}
   catch(e){$("err").textContent=e.message;const old=ls("ol_last_"+sym,null);if(old){window.__exp=null;show(old,true)}}
   $("go").disabled=false;$("go").textContent="Analizza";
 }
@@ -413,8 +423,73 @@ function rotShow(j){
    +j.rows.map(r=>`<tr><td><b>${r.sym}</b><br><span class="mut">${r.name}</span></td>${cell(r.r1)}<td class="${r.r5==null?"mut":r.r5>=0?"ok":"bad"}">${r.r5==null?"n/d":'<b>'+(r.r5>=0?"+":"")+n2(r.r5)+"%</b>"}${rel(r.rel5,r.sym)}</td><td class="${r.r20==null?"mut":r.r20>=0?"ok":"bad"}">${r.r20==null?"n/d":'<b>'+(r.r20>=0?"+":"")+n2(r.r20)+"%</b>"}${rel(r.rel20,r.sym)}</td></tr>`).join("")
    +`</table><div class="mut">"vs S&P" = differenza rispetto all'S&P 500 (SPY) nello stesso periodo: positiva, il settore fa meglio dell'indice. Se la seduta di oggi è ancora in corso, l'ultima barra è parziale e ritardata di 15 minuti.</div></div>`;
   $("rotout").innerHTML=h}
-function tab(i){[1,2,3,4].forEach(k=>{$("p"+k).style.display=i==k?"":"none";$("t"+k).className=i==k?"on":""});if(i==3&&!window.__rot)rotGo();if(i==4)stFill()}
-$("t1").onclick=()=>tab(1);$("t2").onclick=()=>tab(2);$("t3").onclick=()=>tab(3);$("t4").onclick=()=>tab(4);$("rotgo").onclick=()=>rotGo();
+
+/* flussi: lettura Wyckoff */
+window.__wy=window.__wy||{};
+const WYCOL=b=>b>0?"ok":b<0?"bad":"mut";
+function wyChart(s,ev){
+  const W=640,H=330,P=44,R=8,n=s.length,xw=(W-P-R)/n;
+  const x=i=>P+(i+0.5)*xw;
+  const hi=Math.max(...s.map(a=>a.h)),lo=Math.min(...s.map(a=>a.l)),py=v=>14+(hi-v)/((hi-lo)||1)*150;
+  const vmax=Math.max(...s.map(a=>a.v)),vy=v=>H-92-v/vmax*52;
+  const ad=s.map(a=>a.adl),amx=Math.max(...ad),amn=Math.min(...ad),ay=v=>H-12-(v-amn)/((amx-amn)||1)*54;
+  let g=`<text x="2" y="22" fill="${css('--mut')}" font-size="11">${n2(hi)}</text><text x="2" y="${py(lo)}" fill="${css('--mut')}" font-size="11">${n2(lo)}</text>`;
+  g+=`<path d="${s.map((a,i)=>(i?"L":"M")+x(i).toFixed(1)+" "+py(a.c).toFixed(1)).join("")}" fill="none" stroke="${css('--ink')}" stroke-width="1.8"/>`;
+  g+=`<path d="${s.map((a,i)=>(i?"L":"M")+x(i).toFixed(1)+" "+py(a.s50).toFixed(1)).join("")}" fill="none" stroke="${css('--warn')}" stroke-width="1.2" stroke-dasharray="4 3"/>`;
+  const idx={};s.forEach((a,i)=>idx[a.d]=i);
+  ev.forEach(e=>{const i=idx[e.d];if(i==null)return;const up=e.bias>0,cx=x(i),cy=up?py(s[i].l)+9:py(s[i].h)-9,c=css(up?'--ok':'--bad');
+    g+=`<path d="${up?`M${cx-5} ${cy+4}L${cx+5} ${cy+4}L${cx} ${cy-5}Z`:`M${cx-5} ${cy-4}L${cx+5} ${cy-4}L${cx} ${cy+5}Z`}" fill="${c}"/>`});
+  g+=`<text x="2" y="${H-92}" fill="${css('--mut')}" font-size="10">volume</text>`;
+  s.forEach((a,i)=>{g+=`<rect x="${x(i)-xw*0.35}" y="${vy(a.v)}" width="${xw*0.7}" height="${H-92-vy(a.v)}" fill="${css(a.up?'--ok':'--bad')}" opacity=".75"/>`});
+  g+=`<text x="2" y="${H-62}" fill="${css('--mut')}" font-size="10">flusso A/D</text><path d="${s.map((a,i)=>(i?"L":"M")+x(i).toFixed(1)+" "+ay(a.adl).toFixed(1)).join("")}" fill="none" stroke="${css('--ok')}" stroke-width="1.6"/>`;
+  [0,Math.floor(n/2),n-1].forEach(i=>{g+=`<text x="${x(i)}" y="${H}" fill="${css('--mut')}" font-size="10" text-anchor="middle">${s[i].d.slice(8)}/${s[i].d.slice(5,7)}</text>`});
+  return `<svg viewBox="0 0 ${W} ${H+4}">${g}</svg><div class="mut">Linea nera = chiusura, tratteggio giallo = media a 50 sedute, <span class="ok">▲</span>/<span class="bad">▼</span> = eventi di forza/debolezza, sotto i volumi (verde seduta rialzista, rosso ribassista) e il flusso A/D.</div>`}
+function wyShow(j){
+  const bc=j.bias=="rialzista"?"ok":j.bias=="ribassista"?"bad":"mut",F=j.flow;
+  const pill=(t,c)=>`<span style="display:inline-block;padding:2px 10px;border-radius:999px;font-weight:700;border:1px solid var(--${c=="mut"?"line":c});color:var(--${c})">${t}</span>`;
+  let h=`<div class="card"><b>${j.symbol}</b> <span class="mut">ultima seduta completa: ${j.asof} · ${n2(j.price)} $</span>
+   <div class="big" style="margin:6px 0">${j.phase}</div>
+   <div>${pill("lettura "+j.bias,bc)} ${pill("confidenza "+j.confidence,"mut")}</div>
+   <div class="mut" style="margin-top:6px">Tendenza: ${j.trend=="su"?"sopra la media a 50 sedute":j.trend=="giu"?"sotto la media a 50 sedute":"mista"} · posizione nell'intervallo di 60 sedute: ${j.pos60}% (0 = minimo, 100 = massimo)</div></div>`;
+  h+=`<div class="card"><b>Perché</b>${j.reasons.map(x=>`<div style="margin-top:6px">• ${x}</div>`).join("")}
+   <div class="mut" style="margin-top:8px">Ultimo volume: ${n2(F.vol_last)}× la media delle 20 sedute precedenti. Flusso A/D a 20 sedute: ${F.adl20>=0?"+":""}${n2(F.adl20)} (positivo = chiusure verso i massimi con volume).</div></div>`;
+  h+=`<div class="card"><b>Grafico (90 sedute)</b>${wyChart(j.series,j.events)}</div>`;
+  h+=`<div class="card"><b>Eventi recenti</b>`+(j.events.length?`<table><tr><th>Data</th><th>Evento</th><th>Volume</th></tr>`+j.events.map(e=>`<tr><td>${e.d.slice(5)}<br><span class="mut">${e.age==0?"ultima seduta":e.age+" sedute fa"}</span></td><td class="${WYCOL(e.bias)}"><b>${e.bias>0?"▲":"▼"} ${e.label}</b><br><span class="mut">${n2(e.price)} $</span></td><td>${n2(e.vr)}×<br><span class="mut">barra ${n2(e.sr)}×</span></td></tr>`).join("")+`</table>`:`<div class="mut">Nessun evento Wyckoff nelle ultime 60 sedute.</div>`)+`</div>`;
+  h+=`<div class="card"><b>Come leggere gli eventi</b><div class="mut">
+   <b>Climax di vendita</b>: forte calo con volume enorme che chiude lontano dai minimi; spesso è la fine di una discesa (gli operatori forti comprano l'offerta). <b>Climax di acquisto</b>: l'opposto in cima a un rialzo.<br>
+   <b>Assorbimento</b>: molto volume ma barra stretta: qualcuno assorbe l'altra parte senza far muovere il prezzo. Dopo un calo è un segno di forza, dopo un rialzo di debolezza.<br>
+   <b>Spring</b>: il prezzo rompe per un attimo il minimo recente e rientra: "pulizia" degli stop prima del rialzo. <b>Upthrust</b>: lo stesso in alto, prima del calo.<br>
+   <b>Segno di forza/debolezza</b>: rottura dell'intervallo con barra ampia, volume alto e chiusura decisa.<br>
+   <b>Assenza di offerta/domanda</b>: barra stretta con volume basso nella direzione del movimento: manca la partecipazione.<br>
+   <b>Flusso A/D</b>: somma del volume pesato per dove chiude la seduta nel suo intervallo. Se il prezzo scende ma il flusso sale, c'è una possibile accumulazione nascosta; se il prezzo sale ma il flusso scende, possibile distribuzione.</div></div>
+   <div class="card"><b>Limiti, onestamente</b><div class="mut">• Nessun dato pubblico dice chi compra o vende: questa è un'inferenza dal comportamento di prezzo e volume, che può sbagliare, soprattutto su titoli molto seguiti dagli algoritmi.<br>• Usa barre giornaliere complete: la seduta in corso è esclusa. I dati Alpaca hanno un ritardo di 15 minuti.<br>• Gli eventi vanno letti insieme (fase, flusso, forza relativa), mai uno solo. Una "confidenza alta" significa solo che più segnali concordano, non che ci sarà il movimento.<br>• Non è consulenza finanziaria.</div></div>`;
+  $("wy_out").innerHTML=h}
+async function wyRun(){
+  const b=$("wy_go"),sym=$("wy_sym").value.trim().toUpperCase();$("wy_err").textContent="";
+  if(!sym){$("wy_err").textContent="Scrivi un titolo (es. NVDA).";return}
+  b.disabled=true;b.textContent="Calcolo…";
+  try{const r=await fetch("/api/wyckoff?symbol="+encodeURIComponent(sym),{headers:hdrs()}),j=await r.json();
+    if(!j.ok)throw new Error(j.error||"errore");window.__wy[sym]={ok:true,j,at:Date.now()};wyShow(j)}
+  catch(e){$("wy_err").textContent=(e.message||"errore")+" — servono le chiavi Alpaca su Render."}
+  b.disabled=false;b.textContent="Analizza i flussi"}
+function wyCard(r){
+  if(!META.ext||r.symbol.startsWith("_"))return "";
+  const X=window.__wy[r.symbol];
+  let b=`<div class="card"><b>Flussi (stile Wyckoff)</b>`;
+  if(!X)b+=`<div class="mut">Sto leggendo volumi e barre giornaliere…</div>`;
+  else if(!X.ok)b+=`<div class="mut">${X.error||"non disponibile"}</div>`;
+  else{const j=X.j,c=j.bias=="rialzista"?"ok":j.bias=="ribassista"?"bad":"mut";
+    b+=` <span class="${c}"><b>${j.bias}</b></span><div class="big" style="margin:4px 0">${j.phase}</div>
+     <div class="mut">Confidenza ${j.confidence}. ${j.reasons[0]||""}</div><button id="wy_open" class="sec" style="margin-top:6px">Dettagli e grafico</button>`}
+  return b+`</div>`}
+async function wyAuto(sym){
+  if(!META.ext||sym.startsWith("_"))return;const c=window.__wy[sym];if(c&&c.at&&Date.now()-c.at<300000)return;
+  try{const r=await fetch("/api/wyckoff?symbol="+encodeURIComponent(sym),{headers:hdrs()}),j=await r.json();
+    window.__wy[sym]=j.ok?{ok:true,j,at:Date.now()}:{ok:false,error:j.error,at:Date.now()}}
+  catch(e){window.__wy[sym]={ok:false,error:"server non raggiungibile",at:Date.now()}}
+  if(LAST&&LAST.symbol===sym)show(LAST)}
+function tab(i){[1,2,3,4,5].forEach(k=>{$("p"+k).style.display=i==k?"":"none";$("t"+k).className=i==k?"on":""});if(i==3&&!window.__rot)rotGo();if(i==4)stFill();if(i==5){const s=$("wy_sym");if(!s.value)s.value=(LAST&&LAST.symbol)||$("sym").value.trim().toUpperCase()}}
+$("t1").onclick=()=>tab(1);$("t2").onclick=()=>tab(2);$("t3").onclick=()=>tab(3);$("t4").onclick=()=>tab(4);$("t5").onclick=()=>tab(5);$("wy_go").onclick=()=>wyRun();$("rotgo").onclick=()=>rotGo();
 
 /* stress test e ribilanciamento */
 const sg=v=>(v>=0?"+":"−")+n0(Math.abs(v))+" $";
