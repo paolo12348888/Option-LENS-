@@ -4,10 +4,12 @@ Analisi delle opzioni USA da dati **CBOE ritardati** (cdn.cboe.com), con prezzi 
 Strumento educativo, non consulenza finanziaria.
 
 ## Schede
+- **Giornata (intraday)**: nella modalità Intraday, VWAP, opening range, volume profile (POC/value area), RVOL, tipo di giornata e confronto con i livelli delle opzioni, da barre Alpaca a 5 minuti (ritardo ~15 min). È contesto, non segnale. Test: `python3 test_id.py`.
 - **Analisi**: lettura put/call, livelli per scadenza (put wall, call wall, max pain, zero gamma, ±1σ/±2σ), modalità *Intraday* (strike vicini, riga "Insieme" sulle scadenze entro 7 giorni) o *Catena completa*, variazione dell'open interest rispetto alla seduta precedente, attività insolita, tabella strike.
 - **Pre-apertura** (dentro l'Analisi): prezzo pre-market/after-hours da Alpaca (SIP ritardato di 15 minuti), gap in % e in σ rispetto ai livelli; i dati più vecchi di 2 ore vengono scartati. I prezzi del broker inseriti a mano hanno la precedenza.
 - **Scanner**: lista di titoli con lettura e filtri.
 - **Rotazione**: ETF di settore a 1, 5 e 20 sedute rispetto a SPY, con lettura prudente (rotazione o fuga dal rischio).
+- **Flussi**: lettura in stile Wyckoff/VSA su barre giornaliere Alpaca (volume consolidato): climax, assorbimento, spring/upthrust, segni di forza e debolezza, flusso A/D, forza relativa su SPY, fase e confidenza. Compare anche come riquadro nell'Analisi. È una stima dal comportamento di prezzo e volume, non vede i fondi.
 - **Stress**: simula un crollo e il ribilanciamento con coperture (bear put spread, put ratio backspread, delta hedge), con leva e prezzo di carico. Prezzi teorici Black-Scholes, nessun ordine reale.
 
 ## Render
@@ -17,7 +19,7 @@ Web Service, Build Command `echo ok`, Start Command `python server.py`. Variabil
 
 ## Prova offline e test
 `DEMO_DATA=1 python server.py`
-`python test_opt.py && python test_server.py && python test_ext.py`
+`python test_opt.py && python test_server.py && python test_ext.py && python test_wy.py`
 
 ## Limiti
 Il CBOE non dà il mercato notturno e non dice chi compra o vende: la "lettura" è un indizio sui volumi, non sulle intenzioni dei grandi operatori. L'open interest si aggiorna una volta al giorno.

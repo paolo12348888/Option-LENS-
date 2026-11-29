@@ -450,6 +450,61 @@ def wyckoff_query(sym):
     return res
 
 
+# ---------- Giornata (intraday): barre da 5 minuti Alpaca SIP ritardate di 15 minuti ----------
+ID_CACHE = {}
+
+
+def _demo_id_bars(sym):
+    import random as _r
+    _r.seed(sum(ord(ch) for ch in sym) + 5); bars = []
+    d = datetime.date(2026, 11, 27); days = []
+    while len(days) < 12:
+        if d.weekday() < 5: days.append(d)
+        d -= datetime.timedelta(days=1)
+    p = 100.0
+    for day in sorted(days):
+        for i in range(78):
+            t = datetime.datetime(day.year, day.month, day.day, 14, 30, tzinfo=datetime.timezone.utc) + datetime.timedelta(minutes=5 * i)
+            o = p; c = o + _r.uniform(-0.25, 0.25) + (0.05 if day == max(days) and i < 40 else 0)
+            v = int(_r.randint(60_000, 140_000) * (1.8 if i < 6 or i > 70 else 1.0) * (4 if (day == max(days) and i == 25) else 1))
+            bars.append({"t": t.isoformat().replace("+00:00", "Z"), "o": o, "h": max(o, c) + 0.08, "l": min(o, c) - 0.08, "c": c, "v": v}); p = c
+    return bars
+
+
+def intraday_query(sym, sd=None):
+    sym = sym.strip().upper()
+    if not re.match(r"^[A-Z.\-]{1,10}$", sym):
+        raise ValueError("Simbolo non valido: per ora funzionano i titoli e gli ETF, non gli indici.")
+    if DEMO:
+        return opt.intraday_read(_demo_id_bars(sym), sd, sym)
+    if not (ALPACA_ID and ALPACA_SECRET):
+        raise ValueError("Alpaca non è configurato sul server.")
+    now = time.time(); key = (sym, round(sd or 0, 2)); c = ID_CACHE.get(key)
+    if c and now - c[0] < 120: return c[1]
+    end = datetime.datetime.fromtimestamp(now - 16 * 60, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    st = datetime.datetime.fromtimestamp(now - 34 * 86400, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    bars, token = [], None
+    try:
+        for _ in range(8):
+            p = {"timeframe": "5Min", "start": st, "end": end, "limit": 10000, "feed": "sip", "adjustment": "split", "sort": "asc"}
+            if token: p["page_token"] = token
+            j = _alp_get("/v2/stocks/%s/bars" % urllib.parse.quote(sym), p)
+            bars += j.get("bars") or []
+            token = j.get("next_page_token")
+            if not token: break
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403): raise ValueError("Alpaca ha rifiutato le chiavi o il piano non include questi dati.")
+        if e.code == 429: raise ValueError("Alpaca: troppe richieste, riprova tra poco.")
+        raise ValueError("Alpaca ha risposto %s." % e.code)
+    except Exception:
+        raise ValueError("Alpaca non raggiungibile.")
+    if not bars: raise ValueError("Alpaca non ha barre da 5 minuti per %s." % sym)
+    res = opt.intraday_read(bars, sd, sym)
+    ID_CACHE[key] = (now, res)
+    if len(ID_CACHE) > 200: ID_CACHE.clear()
+    return res
+
+
 def too_many(ip):
     now = time.time()
     with HLOCK:
@@ -551,6 +606,19 @@ class H(BaseHTTPRequestHandler):
             m = re.search(r"(?:^|&)symbol=([^&]*)", qs)
             try:
                 return self.send(200, json.dumps(dict(wyckoff_query(urllib.parse.unquote(m.group(1)) if m else ""), ok=True)))
+            except ValueError as e:
+                return self.send(200, json.dumps({"ok": False, "error": str(e)}))
+            except Exception as e:
+                return self.send(200, json.dumps({"ok": False, "error": "Errore interno: %s" % type(e).__name__}))
+        if path == "/api/intraday":
+            if PASSWORD and self.headers.get("X-Pass", "") != PASSWORD:
+                return self.send(401, json.dumps({"error": "Password errata."}))
+            if too_many(self.ip()):
+                return self.send(429, json.dumps({"error": "Troppe richieste: aspetta un minuto."}))
+            m = re.search(r"(?:^|&)symbol=([^&]*)", qs); m2 = re.search(r"(?:^|&)sd=([0-9.]+)", qs)
+            try:
+                sd = float(m2.group(1)) if m2 else None
+                return self.send(200, json.dumps(dict(intraday_query(urllib.parse.unquote(m.group(1)) if m else "", sd), ok=True)))
             except ValueError as e:
                 return self.send(200, json.dumps({"ok": False, "error": str(e)}))
             except Exception as e:

@@ -545,3 +545,126 @@ def wyckoff(bars, bench=None, symbol=""):
             "flow": {"ret20": round(ret20 * 100, 2), "adl20": round(adl20, 3), "up_share": round(upshare * 100), "rs20": None if rs20 is None else round(rs20 * 100, 2),
                      "vol_last": round(v[-1] / (_mean(v[-21:-1]) or 1), 2)},
             "series": series}
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Giornata (intraday): VWAP, opening range, profilo dei volumi, volume relativo, tipo di giornata su barre da 5 minuti.
+# Solo contesto: non sono segnali di acquisto o vendita.
+# ---------------------------------------------------------------------------------------------------------------------
+def _et_shift(dt):
+    """Ore di scarto di New York rispetto a UTC (-5 inverno, -4 estate), senza tzdata."""
+    y = dt.year
+    d = datetime.date(y, 3, 8)
+    while d.weekday() != 6: d += datetime.timedelta(days=1)
+    st = datetime.datetime(y, 3, d.day, 7, tzinfo=datetime.timezone.utc)
+    e = datetime.date(y, 11, 1)
+    while e.weekday() != 6: e += datetime.timedelta(days=1)
+    en = datetime.datetime(y, 11, e.day, 6, tzinfo=datetime.timezone.utc)
+    return -4 if st <= dt < en else -5
+
+
+def intraday_read(bars, daily_sd=None, symbol=""):
+    """bars: [{t,o,h,l,c,v}] da 5 minuti, ordine crescente, più giorni (serve per il volume relativo)."""
+    days = {}
+    for x in bars or []:
+        try:
+            t = datetime.datetime.fromisoformat(x["t"].replace("Z", "+00:00")).astimezone(datetime.timezone.utc)
+        except (KeyError, ValueError):
+            continue
+        et = t + datetime.timedelta(hours=_et_shift(t))
+        days.setdefault(et.date(), []).append((et.hour * 60 + et.minute, x))
+    reg = {}
+    for dte, lst in days.items():
+        r = sorted([(m, x) for m, x in lst if 570 <= m < 960], key=lambda p: p[0])
+        if len(r) >= 6: reg[dte] = r
+    if not reg:
+        raise ValueError("Non ci sono abbastanza barre da 5 minuti della sessione regolare.")
+    ds = sorted(reg)
+    today = ds[-1]
+    tb = reg[today]
+    o = [float(x["o"]) for _, x in tb]; h = [float(x["h"]) for _, x in tb]; l = [float(x["l"]) for _, x in tb]
+    c = [float(x["c"]) for _, x in tb]; v = [float(x["v"]) for _, x in tb]
+    mins = [m for m, _ in tb]
+    n = len(tb)
+    prev_close = None
+    if len(ds) >= 2:
+        prev_close = float(reg[ds[-2]][-1][1]["c"])
+    # VWAP e serie
+    cumpv = cumv = 0.0; vw = []
+    for i in range(n):
+        tp = (h[i] + l[i] + c[i]) / 3.0
+        cumpv += tp * v[i]; cumv += v[i]
+        vw.append(cumpv / cumv if cumv > 0 else c[i])
+    last, vwap = c[-1], vw[-1]
+    hi, lo, op = max(h), min(l), o[0]
+    # opening range (primi 30 minuti)
+    orb = [i for i in range(n) if mins[i] < 600]
+    or_hi = max(h[i] for i in orb) if orb else None
+    or_lo = min(l[i] for i in orb) if orb else None
+    or_state = None
+    if or_hi is not None and mins[-1] >= 600:
+        or_state = "sopra" if last > or_hi else "sotto" if last < or_lo else "dentro"
+    # profilo dei volumi (24 fasce), area di valore al 70%
+    nb = 24
+    step = (hi - lo) / nb if hi > lo else 0
+    prof = [0.0] * nb
+    if step > 0:
+        for i in range(n):
+            tp = (h[i] + l[i] + c[i]) / 3.0
+            prof[min(nb - 1, int((tp - lo) / step))] += v[i]
+    poc = vah = val = None
+    if step > 0 and sum(prof) > 0:
+        pi = max(range(nb), key=lambda k: prof[k])
+        poc = lo + (pi + 0.5) * step
+        a = b = pi; acc = prof[pi]; tot = sum(prof)
+        while acc < 0.7 * tot and (a > 0 or b < nb - 1):
+            up = prof[b + 1] if b < nb - 1 else -1; dn = prof[a - 1] if a > 0 else -1
+            if up >= dn: b += 1; acc += prof[b]
+            else: a -= 1; acc += prof[a]
+        val, vah = lo + a * step, lo + (b + 1) * step
+    # volume relativo allo stesso orario (media dei giorni precedenti)
+    rvol = None; k = mins[-1]
+    prevd = [d for d in ds[:-1]][-20:]
+    cums = []
+    for d in prevd:
+        cv = sum(float(x["v"]) for m, x in reg[d] if m <= k)
+        if cv > 0: cums.append(cv)
+    if len(cums) >= 5:
+        rvol = sum(v) / (sum(cums) / len(cums))
+    # tipo di giornata: efficienza del movimento e attraversamenti del VWAP
+    rng = hi - lo
+    er = abs(last - op) / rng if rng > 0 else 0.0
+    sign = [1 if c[i] > vw[i] else -1 for i in range(min(6, n - 1), n)]
+    cross = sum(1 for i in range(1, len(sign)) if sign[i] != sign[i - 1])
+    if n < 12: dtype = "troppo presto per classificare"
+    elif er >= 0.6 and cross <= 2: dtype = "direzionale"
+    elif er <= 0.35 and cross >= 4: dtype = "di range"
+    else: dtype = "mista"
+    # barre con volume anomalo
+    med = sorted(v)[n // 2] or 1.0
+    spikes = []
+    for i in range(n):
+        if v[i] >= 2.5 * med:
+            sp = h[i] - l[i]
+            spikes.append({"hm": "%02d:%02d" % (mins[i] // 60, mins[i] % 60), "vr": round(v[i] / med, 1), "price": round(c[i], 2),
+                           "dir": "rialzista" if c[i] >= o[i] else "ribassista",
+                           "cp": round((c[i] - l[i]) / sp, 2) if sp > 0 else 0.5})
+    spikes = sorted(spikes, key=lambda s: -s["vr"])[:3]
+    # pre-market della stessa giornata
+    pm = [x for m, x in days[today] if m < 570]
+    pm_hi = round(max(float(x["h"]) for x in pm), 2) if pm else None
+    pm_lo = round(min(float(x["l"]) for x in pm), 2) if pm else None
+    sdm = {}
+    if daily_sd and daily_sd > 0:
+        sdm = {"range_sd": round(rng / daily_sd, 2), "move_sd": round((last - prev_close) / daily_sd, 2) if prev_close else None,
+               "to_vwap_sd": round((last - vwap) / daily_sd, 2)}
+    step_s = max(1, n // 80)
+    series = [{"hm": "%02d:%02d" % (mins[i] // 60, mins[i] % 60), "c": round(c[i], 2), "vw": round(vw[i], 2), "v": int(v[i])} for i in range(0, n, step_s)]
+    if (n - 1) % step_s: series.append({"hm": "%02d:%02d" % (mins[-1] // 60, mins[-1] % 60), "c": round(c[-1], 2), "vw": round(vw[-1], 2), "v": int(v[-1])})
+    return {"symbol": symbol, "date": today.isoformat(), "last_bar": "%02d:%02d" % ((mins[-1] + 5) // 60, (mins[-1] + 5) % 60),
+            "bars": n, "open": round(op, 2), "high": round(hi, 2), "low": round(lo, 2), "last": round(last, 2), "prev_close": round(prev_close, 2) if prev_close else None,
+            "gap_pct": round((op / prev_close - 1) * 100, 2) if prev_close else None, "vwap": round(vwap, 2),
+            "vs_vwap_pct": round((last / vwap - 1) * 100, 2), "or_high": round(or_hi, 2) if or_hi else None, "or_low": round(or_lo, 2) if or_lo else None,
+            "or_state": or_state, "poc": round(poc, 2) if poc else None, "vah": round(vah, 2) if vah else None, "val": round(val, 2) if val else None,
+            "rvol": round(rvol, 2) if rvol else None, "day_type": dtype, "efficiency": round(er, 2), "vwap_crosses": cross, "spikes": spikes,
+            "pm_high": pm_hi, "pm_low": pm_lo, "sd": sdm, "series": series}
