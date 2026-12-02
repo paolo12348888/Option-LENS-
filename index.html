@@ -32,7 +32,7 @@ svg{width:100%;height:auto;display:block} .age{font-size:12px}
 </style>
 </head>
 <body>
-<h1><span>OptionsLens</span><small>v1.0 · <a href="#" id="thm" style="color:var(--mut)">tema</a></small></h1>
+<h1><span>OptionsLens</span><small>v1.3 (χ²) · <a href="#" id="thm" style="color:var(--mut)">tema</a></small></h1>
 <div class="mut">Cosa fanno le opzioni di un titolo: volumi, premi, muri di open interest, volatilità, attività insolita. Dati CBOE ritardati di circa 15 minuti, ultima sessione disponibile.</div>
 <div class="card" id="pwbox" style="display:none"><label>Password</label><input id="pw" type="password"></div>
 <div class="tabs"><button id="t1" class="on">Analisi</button><button id="t2">Scanner</button><button id="t3">Rotazione</button><button id="t4">Stress</button><button id="t5">Flussi</button></div>
@@ -340,6 +340,7 @@ function show(r,saved){
   h+=`<div class="card"><b>Prima e seconda deviazione standard</b><table><tr><th>Scadenza</th><th>-2σ</th><th>-1σ</th><th>+1σ</th><th>+2σ</th></tr>${S}</table>
   <div class="mut">Fasce di prezzo che il mercato, tramite la volatilità implicita (IV al denaro), considera plausibili fino a quella scadenza: prezzo × IV × √(giorni/365). Entro ±1σ dovrebbe stare circa il 68% dei casi, entro ±2σ circa il 95%, <b>se</b> la volatilità implicita è giusta e i prezzi seguono una curva a campana, cosa che nei crolli e nei gap non succede. Sono riferimenti statistici, non previsioni.</div></div>`}
   h+=vcCard(r);
+  h+=nrCard(r);
   h+=`<div class="card"><b>Scadenze</b><table><tr><th>Scadenza</th><th>IV ATM</th><th>Mov. atteso</th><th>Max pain</th><th>P/C vol</th></tr>`
    +r.expiries.map(e=>`<tr><td>${e.exp}<br><span class="mut">${e.dte} gg</span></td><td>${e.atm_iv==null?"n/d":n2(e.atm_iv)+"%"}</td><td>${e.move_pct==null?"n/d":"±"+n2(e.move_pct)+"%"}</td><td>${e.max_pain==null?"n/d":n2(e.max_pain)}</td><td>${e.cvol?n2(e.pvol/e.cvol):"n/d"}</td></tr>`).join("")
    +`</table><div class="mut">Movimento atteso = costo dello straddle sul prezzo: quanto il mercato "paga" per un movimento fino a quella scadenza.</div></div>`;
@@ -533,8 +534,43 @@ function vcCard(r){
      ${j.vrp==null?"":`<div class="row"><span>Premio IV − realizzata (20 gg)</span><b class="${j.vrp>=0?"ok":"bad"}">${sg(j.vrp)} pt (×${j.ratio})</b></div>`}
      ${t?`<div class="row"><span>Chiusure oltre ±1σ (σ giorno ${t.sd_pct}%)</span><b>${t.f1}% <span class="mut">(atteso 32%, ${t.n1}/${t.n})</span></b></div>
      <div class="row"><span>Chiusure oltre ±2σ</span><b>${t.f2}% <span class="mut">(atteso 4,6%, ${t.n2}/${t.n})</span></b></div>`:""}
-     ${(j.reads||[]).map(w=>`<div class="mut">• ${w}</div>`).join("")}`}
+     ${(j.reads||[]).map(w=>`<div class="mut">• ${w}</div>`).join("")}
+     ${(j.recent&&j.recent.length)?`<details style="margin-top:6px"><summary class="mut">Controlla i dati: ultime chiusure giornaliere</summary><table><tr><th>Giorno</th><th>Chiusura</th><th>Var.</th></tr>${j.recent.map(x=>`<tr><td>${x.d.slice(5)}</td><td>${n2(x.c)}</td><td class="${x.pct<0?"bad":"ok"}">${x.pct>0?"+":""}${x.pct.toFixed(2)}%</td></tr>`).join("")}</table><div class="mut">Confronta con il grafico giornaliero del tuo broker: se le chiusure o le variazioni non coincidono, il problema sono i dati, non il calcolo.</div></details>`:""}`}
   return b+`<div class="mut" style="margin-top:6px">Come leggerlo: un vantaggio statistico vale in media su molte operazioni, non sulla singola; vendere volatilità incassa spesso poco e perde raramente molto, e le perdite stanno proprio nelle code. Le percentuali oltre ±1σ/±2σ applicano la IV di oggi ai movimenti passati (la IV storica non è disponibile), quindi sono indicative; con pochi eventi oltre ±2σ sono poco affidabili. I percentili di IV e skew si costruiscono col tempo dai tuoi snapshot salvati in questo browser. Non è un consiglio finanziario.</div></div>`}
+
+/* normalità dei rendimenti giornalieri: istogramma contro la campana, chi-quadro, asimmetria, curtosi, avvisi */
+function nrChart(j){
+  const H=j.hist,W=640,Ht=250,P=34,T=16,B=40,n=H.length,bw=(W-P-8)/n,mx=Math.max(...H.map(x=>Math.max(x.obs,x.exp)),1)*1.18;
+  const x=i=>P+i*bw,y=v=>T+(1-v/mx)*(Ht-T-B);let g="";
+  for(let t=0;t<=3;t++){const v=mx*t/3;g+=`<line x1="${P}" x2="${W-8}" y1="${y(v)}" y2="${y(v)}" stroke="${css('--line')}" stroke-width="1"/><text x="2" y="${y(v)+4}" fill="${css('--mut')}" font-size="10.5">${Math.round(v)}</text>`}
+  H.forEach((b,i)=>{const dn=b.hi<=-2,up=b.lo>=2,c=css(dn?'--bad':up?'--ok':'--mut'),op=dn||up?0.9:0.45;
+    g+=`<rect x="${x(i)+1.5}" y="${y(b.obs)}" width="${bw-3}" height="${Math.max(0,y(0)-y(b.obs))}" rx="2" fill="${c}" opacity="${op}"/>`;
+    if(b.obs>0&&(dn||up))g+=`<text x="${x(i)+bw/2}" y="${y(b.obs)-3}" fill="${c}" font-size="10.5" font-weight="700" text-anchor="middle">${b.obs}</text>`});
+  const pts=H.map((b,i)=>`${(x(i)+bw/2).toFixed(1)},${y(b.exp).toFixed(1)}`).join(" ");
+  g+=`<polyline points="${pts}" fill="none" stroke="${css('--ink')}" stroke-width="2" stroke-dasharray="5 4"/>`;
+  [-4,-3,-2,-1,0,1,2,3,4].forEach(k=>{const xx=P+(k+4)*2*bw;g+=`<line x1="${xx}" x2="${xx}" y1="${y(0)}" y2="${y(0)+4}" stroke="${css('--mut')}"/><text x="${xx}" y="${Ht-22}" fill="${css('--mut')}" font-size="10.5" text-anchor="middle">${k>0?"+":""}${k}σ</text>`});
+  g+=`<text x="${W-10}" y="${T+10}" fill="${css('--ink')}" font-size="11" text-anchor="end">- - campana normale attesa</text>`;
+  g+=`<text x="${P+4}" y="${Ht-4}" fill="${css('--bad')}" font-size="11">code a sinistra: ribassi</text><text x="${W-10}" y="${Ht-4}" fill="${css('--ok')}" font-size="11" text-anchor="end">code a destra: rialzi</text>`;
+  return `<svg viewBox="0 0 ${W} ${Ht}">${g}</svg>`}
+function nrCard(r){
+  if(!META.ext||r.symbol.startsWith("_"))return "";
+  const X=window.__vc[r.symbol];
+  let b=`<div class="card"><b>Normalità dei rendimenti (χ²)</b>`;
+  if(!X)return b+`<div class="mut">Sto leggendo i rendimenti giornalieri…</div></div>`;
+  if(!X.ok)return b+`<div class="mut">Non disponibile: ${X.error||"errore"}</div></div>`;
+  const j=X.j.normality;if(!j)return b+`<div class="mut">Servono almeno 60 giorni di dati.</div></div>`;
+  const pf=p=>p<0.001?"&lt;0,001":"="+p.toFixed(3).replace(".",","),sg=v=>(v>0?"+":"")+v.toFixed(2),t=j.tails,s=j.shape,c=j.calib;
+  b+=`<div class="mut">Ultimi ${j.n} giorni di chiusura. Le barre sono i giorni reali, la linea tratteggiata quanti ne darebbe una distribuzione normale.</div>`;
+  b+=(j.alerts.length?j.alerts.map(a=>`<div class="${a.level}" style="margin:6px 0"><b>⚠ ${a.text}</b></div>`).join(""):`<div class="ok" style="margin:6px 0"><b>Nessun avviso: code e asimmetria non si discostano in modo chiaro dalla normale.</b></div>`);
+  b+=nrChart(j);
+  b+=`<div class="row"><span>Asimmetria (0 = simmetrica)</span><b class="${j.skew_z<=-2?"bad":j.skew_z>=2?"ok":""}">${sg(j.skew)} <span class="mut">(${j.skew_z>0?"+":""}${j.skew_z} errori std.)</span></b></div>
+   <div class="row"><span>Curtosi in eccesso (0 = normale)</span><b class="${j.kurt_z>=2?"warn":""}">${sg(j.kurt)} <span class="mut">(${j.kurt_z>0?"+":""}${j.kurt_z} errori std.)</span></b></div>
+   <div class="row"><span>Giorni oltre -2σ / +2σ</span><b><span class="bad">${t.dn2}</span> / <span class="ok">${t.up2}</span> <span class="mut">(attesi ${t.exp2} per lato)</span></b></div>
+   <div class="row"><span>Giorni oltre -3σ / +3σ</span><b><span class="bad">${t.dn3}</span> / <span class="ok">${t.up3}</span> <span class="mut">(attesi ${t.exp3})</span></b></div>
+   <div class="row"><span>χ² forma (${s.k} fasce, ${s.df} gdl)</span><b class="${s.p<0.05?"warn":""}">${s.chi2} <span class="mut">p${pf(s.p)}</span></b></div>`;
+  if(c)b+=`<div class="row"><span>χ² calibrazione IV ${n0(c.iv)}% (${c.df} gdl)</span><b class="${c.p<0.05?"warn":""}">${c.chi2} <span class="mut">p${pf(c.p)}</span></b></div>
+   <div class="row"><span>Realizzata / implicita (σ giorno ${c.sd_pct}%)</span><b>${n2(c.ratio_sd)}</b></div>`;
+  return b+`<div class="mut" style="margin-top:6px">Come leggerlo: <b>p basso</b> (sotto 0,05) significa che i dati si discostano dalla normale più di quanto farebbe il caso. <b>Forma</b> usa media e deviazione dei dati e dice se la distribuzione assomiglia a una campana; <b>calibrazione</b> usa la deviazione implicita di oggi e dice se la IV descrive bene i movimenti recenti. L'avviso sulle code richiede che curtosi e conteggio dei giorni estremi concordino; su dati normali simulati gli avvisi scattano per puro caso in circa il 4% dei casi. ${j.power_note} Riguarda il passato, non prevede il prossimo giorno; parte delle code pesanti nasce dal fatto che la volatilità cambia nel tempo. Contesto statistico, non un segnale né un consiglio finanziario.</div></div>`}
 
 /* giornata (intraday): VWAP, opening range, profilo, volume relativo + livelli opzioni */
 window.__id=window.__id||{};

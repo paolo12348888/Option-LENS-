@@ -466,6 +466,11 @@ def realized_context(bars, iv_pct):
         nd = sum(1 for v in w if v < -2 * sd)
         out["touch"] = {"n": n, "sd_pct": round(100 * sd, 2), "n1": n1, "n2": n2, "n2_down": nd, "f1": round(100 * n1 / n, 1), "f2": round(100 * n2 / n, 1),
                         "exp1": 31.7, "exp2": 4.6}
+    rec = []
+    for i in range(max(1, len(bars) - 10), len(bars)):
+        cc, pc = float(bars[i]["c"]), float(bars[i - 1]["c"])
+        rec.append({"d": str(bars[i].get("t", ""))[:10], "c": round(cc, 2), "pct": round(100 * (cc / pc - 1), 2)})
+    out["recent"] = rec                      # per controllare a mano i dati contro il broker
     out["normality"] = normality_check(bars, iv_pct)
     rd = out["reads"]
     if out["ratio"] is not None:

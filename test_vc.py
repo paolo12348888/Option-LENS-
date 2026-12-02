@@ -34,6 +34,10 @@ class VolCtx(unittest.TestCase):
         j = opt.realized_context(bars(vol=0.01), 60.0)       # IV altissima: quasi nessun movimento oltre 2σ
         self.assertTrue(any("poco affidabile" in x for x in j["reads"]))
 
+    def test_recent_returns(self):
+        j = opt.realized_context(bars(vol=0.02), 40.0); self.assertEqual(len(j["recent"]), 10)
+        self.assertAlmostEqual(j["recent"][-1]["pct"], 100 * (bars(vol=0.02)[-1]["c"] / bars(vol=0.02)[-2]["c"] - 1), places=1)
+
     def test_short_history_rejected(self):
         with self.assertRaises(ValueError): opt.realized_context(bars(n=20), 30.0)
 
