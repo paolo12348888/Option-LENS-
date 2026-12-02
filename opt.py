@@ -364,7 +364,7 @@ def _chi_equiprob(z, k):
 
 
 def _pfmt(p):
-    return "<0,001" if p < 0.001 else "=%.3f" % p
+    return "<0,001" if p < 0.001 else ("=%.3f" % p).replace(".", ",")
 
 
 def normality_check(bars, iv_pct=None, k=10, window=250):
@@ -413,7 +413,7 @@ def normality_check(bars, iv_pct=None, k=10, window=250):
     elif out["skew_z"] >= 2.5 and up2 >= 4 and up2 >= 1.5 * max(dn2, 1):
         al.append({"kind": "asimm", "level": "ok", "text": "Asimmetria positiva (%+.2f): i giorni di forte rialzo sono stati più numerosi di quelli di forte ribasso (%d oltre +2σ contro %d oltre -2σ). Per chi è corto di call è il lato di rischio." % (skew, up2, dn2)})
     if out["shape"]["p"] < 0.01 and not al:
-        al.append({"kind": "forma", "level": "warn", "text": "Il chi-quadro rifiuta la normalità (p=%.3f) ma curtosi e asimmetria da sole non indicano un problema chiaro: la differenza può stare nella parte centrale della distribuzione." % out["shape"]["p"]})
+        al.append({"kind": "forma", "level": "warn", "text": "Il chi-quadro rifiuta la normalità (p%s) ma curtosi e asimmetria da sole non indicano un problema chiaro: la differenza può stare nella parte centrale della distribuzione." % _pfmt(out["shape"]["p"])})
     if iv_pct and iv_pct > 0:
         sdi = iv_pct / 100.0 / math.sqrt(252)
         zi = [v / sdi for v in r]                  # media zero e σ dato: nessun parametro stimato
@@ -430,7 +430,7 @@ def normality_check(bars, iv_pct=None, k=10, window=250):
             elif sd / sdi < 0.85:
                 al.append({"kind": "iv", "level": "ok", "text": "La IV di oggi (%.0f%%) è più alta dei movimenti recenti: la volatilità realizzata è %.0f%% di quella implicita (p%s). Le opzioni sembrano care rispetto a come si è mosso il titolo." % (iv_pct, 100 * sd / sdi, _pfmt(pi_))})
             elif pi_ < 0.01:
-                al.append({"kind": "iv", "level": "warn", "text": "La IV di oggi si adatta male alla forma dei movimenti recenti (p=%.3f), anche se il livello medio di volatilità è simile: guarda le code." % pi_})
+                al.append({"kind": "iv", "level": "warn", "text": "La IV di oggi si adatta male alla forma dei movimenti recenti (p%s), anche se il livello medio di volatilità è simile: guarda le code." % _pfmt(pi_)})
     out["power_note"] = "In una simulazione con 250 giorni il chi-quadro riconosce circa il 70% dei casi di code molto grasse e solo il 12-15% di quelli con code moderate: un esito 'non rifiuta' non dimostra che la normale vada bene."
     return out
 

@@ -48,6 +48,10 @@ class N(unittest.TestCase):
         self.assertIn("oltre -2σ contro", txt); self.assertIn("oltre +2σ", txt)
         self.assertIn("%d oltre -2σ" % j["tails"]["dn2"], txt)          # stesso ordine e stessi numeri della riga sotto
 
+    def test_pvalue_format(self):
+        self.assertEqual(opt._pfmt(0.0), "<0,001"); self.assertEqual(opt._pfmt(0.0004), "<0,001")
+        self.assertEqual(opt._pfmt(0.0123), "=0,012")
+
     def test_iv_calibration(self):
         r = random.Random(1); b = bars(lambda: r.gauss(0, 1), vol=0.03)                    # vol vera ≈ 48%
         low = opt.normality_check(b, 25.0); self.assertTrue(any(a["kind"] == "iv" and a["level"] == "bad" for a in low["alerts"]))
