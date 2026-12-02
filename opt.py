@@ -408,10 +408,10 @@ def normality_check(bars, iv_pct=None, k=10, window=250):
     heavy = out["kurt_z"] >= 2.5 and (dn2 + up2) >= 1.5 * out["tails"]["exp2"]
     if heavy:
         al.append({"kind": "code", "level": "warn", "text": "Code più pesanti della normale: curtosi in eccesso %+.1f e %d giorni oltre ±2σ contro i %.0f attesi. I movimenti estremi sono stati più frequenti di quanto dica la curva a campana: le fasce ±2σ sono meno 'sicure' del 95%%." % (kurt, dn2 + up2, out["tails"]["exp2"])})
-    if out["skew_z"] <= -2.5 and dn2 >= 3 and dn2 >= 1.5 * max(up2, 1):
-        al.append({"kind": "asimm", "level": "bad", "text": "Asimmetria negativa (%+.2f): i giorni di forte ribasso sono stati più numerosi e più violenti di quelli di forte rialzo (%d contro %d oltre ±2σ)." % (skew, dn2, up2)})
-    elif out["skew_z"] >= 2.5 and up2 >= 3 and up2 >= 1.5 * max(dn2, 1):
-        al.append({"kind": "asimm", "level": "ok", "text": "Asimmetria positiva (%+.2f): i giorni di forte rialzo sono stati più numerosi di quelli di forte ribasso (%d contro %d oltre ±2σ). Per chi è corto di call è il lato di rischio." % (skew, up2, dn2)})
+    if out["skew_z"] <= -2.5 and dn2 >= 4 and dn2 >= 1.5 * max(up2, 1):
+        al.append({"kind": "asimm", "level": "bad", "text": "Asimmetria negativa (%+.2f): i giorni di forte ribasso sono stati più numerosi di quelli di forte rialzo (%d oltre -2σ contro %d oltre +2σ)." % (skew, dn2, up2)})
+    elif out["skew_z"] >= 2.5 and up2 >= 4 and up2 >= 1.5 * max(dn2, 1):
+        al.append({"kind": "asimm", "level": "ok", "text": "Asimmetria positiva (%+.2f): i giorni di forte rialzo sono stati più numerosi di quelli di forte ribasso (%d oltre +2σ contro %d oltre -2σ). Per chi è corto di call è il lato di rischio." % (skew, up2, dn2)})
     if out["shape"]["p"] < 0.01 and not al:
         al.append({"kind": "forma", "level": "warn", "text": "Il chi-quadro rifiuta la normalità (p=%.3f) ma curtosi e asimmetria da sole non indicano un problema chiaro: la differenza può stare nella parte centrale della distribuzione." % out["shape"]["p"]})
     if iv_pct and iv_pct > 0:

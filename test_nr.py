@@ -40,6 +40,14 @@ class N(unittest.TestCase):
         self.assertLess(j["skew"], -0.5); self.assertIn("asimm", [a["kind"] for a in j["alerts"]])
         self.assertGreater(j["tails"]["dn2"], j["tails"]["up2"])
 
+    def test_asymmetry_wording_and_min_events(self):
+        r = random.Random(9)
+        g = lambda: (r.gauss(0, 0.7) if r.random() > 0.04 else -r.uniform(3, 5))
+        j = opt.normality_check(bars(g, n=300), None)
+        txt = [a["text"] for a in j["alerts"] if a["kind"] == "asimm"][0]
+        self.assertIn("oltre -2σ contro", txt); self.assertIn("oltre +2σ", txt)
+        self.assertIn("%d oltre -2σ" % j["tails"]["dn2"], txt)          # stesso ordine e stessi numeri della riga sotto
+
     def test_iv_calibration(self):
         r = random.Random(1); b = bars(lambda: r.gauss(0, 1), vol=0.03)                    # vol vera ≈ 48%
         low = opt.normality_check(b, 25.0); self.assertTrue(any(a["kind"] == "iv" and a["level"] == "bad" for a in low["alerts"]))
