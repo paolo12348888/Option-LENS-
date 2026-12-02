@@ -1,5 +1,8 @@
 """Analisi di una catena di opzioni (dati CBOE ritardati). Solo libreria standard."""
 import re, datetime, math
+from statistics import NormalDist
+
+_ND = NormalDist()
 
 OCC = re.compile(r"^(.+?)(\d{6})([CP])(\d{8})$")
 
@@ -322,6 +325,116 @@ def vol_context(cs, spot, asof, iv_front=None):
     return out
 
 
+def _gammaq(a, x):
+    """Funzione gamma incompleta regolarizzata superiore Q(a, x) (serie e frazione continua)."""
+    if x <= 0:
+        return 1.0
+    gln = math.lgamma(a)
+    if x < a + 1:
+        ap, d, tot = a, 1.0 / a, 1.0 / a
+        for _ in range(500):
+            ap += 1; d *= x / ap; tot += d
+            if abs(d) < abs(tot) * 1e-12:
+                break
+        return max(0.0, 1.0 - tot * math.exp(-x + a * math.log(x) - gln))
+    b = x + 1 - a; c = 1e300; d = 1.0 / b; h = d
+    for i in range(1, 500):
+        an = -i * (i - a); b += 2
+        d = an * d + b; d = 1e-300 if abs(d) < 1e-300 else d
+        c = b + an / c; c = 1e-300 if abs(c) < 1e-300 else c
+        d = 1.0 / d; dl = d * c; h *= dl
+        if abs(dl - 1) < 1e-12:
+            break
+    return min(1.0, math.exp(-x + a * math.log(x) - gln) * h)
+
+
+def chi2_sf(stat, df):
+    """P-value del chi-quadro: probabilità di ottenere un valore almeno così grande se i dati fossero davvero normali."""
+    return _gammaq(df / 2.0, stat / 2.0)
+
+
+def _chi_equiprob(z, k):
+    """Chi-quadro con k fasce equiprobabili sotto la normale standard: ogni fascia ha n/k osservazioni attese."""
+    edges = [_ND.inv_cdf(i / k) for i in range(1, k)]
+    obs = [0] * k
+    for v in z:
+        obs[sum(1 for e in edges if v > e)] += 1
+    exp = len(z) / k
+    return sum((o - exp) ** 2 / exp for o in obs), obs, exp
+
+
+def _pfmt(p):
+    return "<0,001" if p < 0.001 else "=%.3f" % p
+
+
+def normality_check(bars, iv_pct=None, k=10, window=250):
+    """Controllo della normalità dei rendimenti giornalieri (ultimi `window` giorni).
+    1) forma: chi-quadro con media e deviazione stimate sui dati (gradi di libertà k-3) + asimmetria, curtosi, code;
+    2) calibrazione della IV: chi-quadro con la deviazione giornaliera implicita di oggi (gradi di libertà k-1).
+    Il chi-quadro è un test generale (con 250 giorni vede poco le code moderate): per questo l'avviso richiede che
+    almeno due misure concordino. Serve solo come contesto statistico."""
+    c = [float(b["c"]) for b in bars if b.get("c")]
+    r = [c[i] / c[i - 1] - 1 for i in range(1, len(c))][-window:]
+    n = len(r)
+    if n < 60:
+        return None
+    mu = sum(r) / n
+    sd = math.sqrt(sum((v - mu) ** 2 for v in r) / (n - 1))
+    if sd <= 0:
+        return None
+    z = [(v - mu) / sd for v in r]
+    skew = sum(v ** 3 for v in z) / n
+    kurt = sum(v ** 4 for v in z) / n - 3.0
+    se_s, se_k = math.sqrt(6.0 / n), math.sqrt(24.0 / n)
+    x2, obs, exp = _chi_equiprob(z, k)
+    df = k - 3
+    p_exp = 1 - _ND.cdf(2.0)                      # 2,28% per coda
+    dn2, up2 = sum(1 for v in z if v < -2), sum(1 for v in z if v > 2)
+    dn3, up3 = sum(1 for v in z if v < -3), sum(1 for v in z if v > 3)
+    # istogramma per il grafico: z da -4 a +4, fasce di 0,5σ (gli estremi raccolgono le code)
+    edges = [-4 + 0.5 * i for i in range(17)]
+    hist = []
+    for i in range(16):
+        lo, hi = edges[i], edges[i + 1]
+        cnt = sum(1 for v in z if (v >= lo or i == 0) and (v < hi or i == 15))
+        pr = _ND.cdf(hi if i < 15 else 99) - _ND.cdf(lo if i > 0 else -99)
+        hist.append({"lo": lo, "hi": hi, "obs": cnt, "exp": round(n * pr, 2)})
+    out = {"n": n, "sd_day_pct": round(100 * sd, 2), "mean_pct": round(100 * mu, 3), "skew": round(skew, 2), "kurt": round(kurt, 2),
+           "skew_z": round(skew / se_s, 1), "kurt_z": round(kurt / se_k, 1),
+           "shape": {"k": k, "df": df, "chi2": round(x2, 1), "p": round(chi2_sf(x2, df), 4), "obs": obs, "exp": round(exp, 1)},
+           "tails": {"dn2": dn2, "up2": up2, "exp2": round(n * p_exp, 1), "dn3": dn3, "up3": up3, "exp3": round(n * (1 - _ND.cdf(3.0)), 2)},
+           "hist": hist, "calib": None, "alerts": []}
+    al = out["alerts"]
+    heavy = out["kurt_z"] >= 2.5 and (dn2 + up2) >= 1.5 * out["tails"]["exp2"]
+    if heavy:
+        al.append({"kind": "code", "level": "warn", "text": "Code più pesanti della normale: curtosi in eccesso %+.1f e %d giorni oltre ±2σ contro i %.0f attesi. I movimenti estremi sono stati più frequenti di quanto dica la curva a campana: le fasce ±2σ sono meno 'sicure' del 95%%." % (kurt, dn2 + up2, out["tails"]["exp2"])})
+    if out["skew_z"] <= -2.5 and dn2 >= 3 and dn2 >= 1.5 * max(up2, 1):
+        al.append({"kind": "asimm", "level": "bad", "text": "Asimmetria negativa (%+.2f): i giorni di forte ribasso sono stati più numerosi e più violenti di quelli di forte rialzo (%d contro %d oltre ±2σ)." % (skew, dn2, up2)})
+    elif out["skew_z"] >= 2.5 and up2 >= 3 and up2 >= 1.5 * max(dn2, 1):
+        al.append({"kind": "asimm", "level": "ok", "text": "Asimmetria positiva (%+.2f): i giorni di forte rialzo sono stati più numerosi di quelli di forte ribasso (%d contro %d oltre ±2σ). Per chi è corto di call è il lato di rischio." % (skew, up2, dn2)})
+    if out["shape"]["p"] < 0.01 and not al:
+        al.append({"kind": "forma", "level": "warn", "text": "Il chi-quadro rifiuta la normalità (p=%.3f) ma curtosi e asimmetria da sole non indicano un problema chiaro: la differenza può stare nella parte centrale della distribuzione." % out["shape"]["p"]})
+    if iv_pct and iv_pct > 0:
+        sdi = iv_pct / 100.0 / math.sqrt(252)
+        zi = [v / sdi for v in r]                  # media zero e σ dato: nessun parametro stimato
+        xi, oi, ei = _chi_equiprob(zi, k)
+        dfi = k - 1
+        pi_ = chi2_sf(xi, dfi)
+        f1 = 100.0 * sum(1 for v in zi if abs(v) > 1) / n
+        f2 = 100.0 * sum(1 for v in zi if abs(v) > 2) / n
+        out["calib"] = {"iv": iv_pct, "sd_pct": round(100 * sdi, 2), "k": k, "df": dfi, "chi2": round(xi, 1), "p": round(pi_, 4), "obs": oi, "exp": round(ei, 1),
+                        "f1": round(f1, 1), "f2": round(f2, 1), "ratio_sd": round(sd / sdi, 2)}
+        if pi_ < 0.05:
+            if sd / sdi > 1.15:
+                al.append({"kind": "iv", "level": "bad", "text": "La IV di oggi (%.0f%%) descrive male i movimenti recenti: la volatilità realizzata è %.0f%% di quella implicita (p%s). Le opzioni sembrano sottostimare il rischio." % (iv_pct, 100 * sd / sdi, _pfmt(pi_))})
+            elif sd / sdi < 0.85:
+                al.append({"kind": "iv", "level": "ok", "text": "La IV di oggi (%.0f%%) è più alta dei movimenti recenti: la volatilità realizzata è %.0f%% di quella implicita (p%s). Le opzioni sembrano care rispetto a come si è mosso il titolo." % (iv_pct, 100 * sd / sdi, _pfmt(pi_))})
+            elif pi_ < 0.01:
+                al.append({"kind": "iv", "level": "warn", "text": "La IV di oggi si adatta male alla forma dei movimenti recenti (p=%.3f), anche se il livello medio di volatilità è simile: guarda le code." % pi_})
+    out["power_note"] = "In una simulazione con 250 giorni il chi-quadro riconosce circa il 70% dei casi di code molto grasse e solo il 12-15% di quelli con code moderate: un esito 'non rifiuta' non dimostra che la normale vada bene."
+    return out
+
+
 def realized_context(bars, iv_pct):
     """bars: barre giornaliere {t,c} crescenti. iv_pct: IV (in %) della scadenza vicina, usata per la deviazione di un giorno.
     Volatilità realizzata, premio di volatilità e frequenza con cui il titolo ha davvero superato ±1σ e ±2σ giornaliere."""
@@ -353,6 +466,7 @@ def realized_context(bars, iv_pct):
         nd = sum(1 for v in w if v < -2 * sd)
         out["touch"] = {"n": n, "sd_pct": round(100 * sd, 2), "n1": n1, "n2": n2, "n2_down": nd, "f1": round(100 * n1 / n, 1), "f2": round(100 * n2 / n, 1),
                         "exp1": 31.7, "exp2": 4.6}
+    out["normality"] = normality_check(bars, iv_pct)
     rd = out["reads"]
     if out["ratio"] is not None:
         q = out["ratio"]

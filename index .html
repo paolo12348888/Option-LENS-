@@ -1,0 +1,743 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0e1117">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<title>OptionsLens</title>
+<style>
+:root{--bg:#0e1117;--card:#171b24;--ink:#e6eaf2;--mut:#8b93a7;--ok:#3ddc97;--bad:#ff5c5c;--warn:#ffb020;--line:#2a3040;--field:#1f2430;--onok:#000}
+:root[data-theme=light]{--bg:#f3f5f9;--card:#fff;--ink:#141824;--mut:#5d667a;--ok:#0a9f66;--bad:#d93636;--warn:#b87400;--line:#dde2ec;--field:#eef1f6;--onok:#fff}
+*{box-sizing:border-box}
+body{margin:auto;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif;padding:16px;max-width:760px}
+h1{font-size:22px;margin:4px 0 2px;display:flex;justify-content:space-between;align-items:center}
+h1 small{font-size:12px;color:var(--mut);font-weight:400} .mut{color:var(--mut);font-size:13px}
+.card{background:var(--card);border-radius:12px;padding:14px;margin:10px 0}
+label{display:block;color:var(--mut);font-size:12px;margin:10px 0 4px}
+input,textarea,select{width:100%;background:var(--field);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:11px;font-size:16px;font-family:inherit}
+button{width:100%;background:var(--ok);color:var(--onok);border:0;border-radius:10px;padding:13px;font-size:16px;font-weight:700;margin-top:12px}
+button.sec{background:var(--field);color:var(--ink);font-weight:600}
+button:disabled{opacity:.5} .tabs{display:flex;gap:8px;margin:12px 0} .tabs button{margin:0;background:var(--field);color:var(--ink)} .tabs button.on{background:var(--ok);color:var(--onok)}
+.row{display:flex;justify-content:space-between;padding:4px 0;gap:10px} .row b{text-align:right}
+.ok{color:var(--ok)} .bad{color:var(--bad)} .warn{color:var(--warn)}
+table{width:100%;border-collapse:collapse;font-size:13px} td,th{padding:6px 4px;text-align:right;border-bottom:1px solid var(--line)} th{color:var(--mut);font-weight:600} td:first-child,th:first-child{text-align:left}
+tr.click{cursor:pointer} .big{font-size:20px;font-weight:700} #err,#serr{color:var(--bad);margin-top:8px;word-break:break-word}
+.bar{height:10px;border-radius:5px;background:var(--bad);overflow:hidden;margin:6px 0} .bar i{display:block;height:100%;background:var(--ok)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px} .chip{background:var(--field);border:1px solid var(--line);border-radius:16px;padding:5px 11px;font-size:13px;cursor:pointer}
+.g2{display:grid;grid-template-columns:1fr 1fr;gap:10px} .inl{display:flex;gap:8px;align-items:center} .inl button{width:auto;margin:0;padding:11px 14px}
+svg{width:100%;height:auto;display:block} .age{font-size:12px}
+</style>
+</head>
+<body>
+<h1><span>OptionsLens</span><small>v1.0 · <a href="#" id="thm" style="color:var(--mut)">tema</a></small></h1>
+<div class="mut">Cosa fanno le opzioni di un titolo: volumi, premi, muri di open interest, volatilità, attività insolita. Dati CBOE ritardati di circa 15 minuti, ultima sessione disponibile.</div>
+<div class="card" id="pwbox" style="display:none"><label>Password</label><input id="pw" type="password"></div>
+<div class="tabs"><button id="t1" class="on">Analisi</button><button id="t2">Scanner</button><button id="t3">Rotazione</button><button id="t4">Stress</button><button id="t5">Flussi</button></div>
+
+<div id="p1">
+  <div class="card">
+    <label>Titolo (es. NVDA, AAPL, TSLA, SPX)</label>
+    <div class="inl"><input id="sym" value="NVDA" autocapitalize="characters"><button class="sec" id="fav" title="Preferito">☆</button></div>
+    <div class="chips" id="favchips"></div>
+    <button id="go">Analizza</button><div id="err"></div>
+  </div>
+  <div id="out"></div>
+</div>
+
+<div id="p3" style="display:none">
+  <div class="card"><b>Rotazione tra settori</b>
+  <div class="mut">Confronta la tecnologia con gli altri settori e con i titoli di Stato su 1, 5 e 20 sedute. Dati Alpaca ritardati di 15 minuti. È un indizio statistico, non la prova di cosa fanno i grandi fondi.</div>
+  <button id="rotgo">Aggiorna</button><div id="roterr" class="bad"></div></div>
+  <div id="rotout"></div>
+</div>
+
+<div id="p5" style="display:none">
+  <div class="card"><b>Flussi: lettura in stile Wyckoff</b>
+  <div class="mut">Guarda volume, ampiezza e chiusura di ogni seduta (barre giornaliere Alpaca, volume di tutte le borse) per stimare se i grandi operatori stanno accumulando o distribuendo. È una stima dal comportamento del prezzo: non vede cosa fanno davvero i fondi.</div>
+  <label>Titolo o ETF (es. NVDA, QQQ)</label><input id="wy_sym" autocapitalize="characters">
+  <button id="wy_go">Analizza i flussi</button><div id="wy_err" class="bad"></div></div>
+  <div id="wy_out"></div>
+</div>
+
+<div id="p4" style="display:none">
+  <div class="card"><b>Stress test e ribilanciamento</b>
+  <div class="mut">Simula un crollo del titolo e cosa farebbe una copertura in tre passi: stato iniziale, shock con coperture, chiusura e riallocazione. È un calcolo educativo: non invia ordini.</div>
+  <label>Titolo (es. NVDA)</label><input id="st_sym" autocapitalize="characters">
+  <div class="g2"><div><label>Azioni possedute</label><input id="st_sh" inputmode="decimal" placeholder="es. 100"></div><div><label>oppure $ investiti</label><input id="st_usd" inputmode="decimal" placeholder="es. 10000"></div></div>
+  <div class="g2"><div><label>Prezzo di carico (facoltativo)</label><input id="st_cost" inputmode="decimal"></div><div><label>oppure data di acquisto</label><input id="st_date" type="date"></div></div>
+  <label>Leva (5 = 1:5, vuoto = nessuna)</label><input id="st_lv" inputmode="decimal" placeholder="es. 5">
+  <div class="mut">Prezzo e volatilità li scarica l'app da sola (Alpaca e CBOE). Con la data usa la chiusura Alpaca di quel giorno.</div>
+  <label>Shock: <b id="st_shv">-20%</b></label><input type="range" id="st_shock" min="-60" max="-1" value="-20" style="padding:0">
+  <label>Salto di IV: <b id="st_ijv">+15</b> punti</label><input type="range" id="st_ij" min="0" max="60" value="15" style="padding:0">
+  <label>Quota del guadagno della copertura reinvestita: <b id="st_rv">50%</b></label><input type="range" id="st_re" min="0" max="100" value="50" style="padding:0">
+  <label>Copertura</label><select id="st_h"><option value="bps">Bear put spread (95% / 80%)</option><option value="backspread">Put ratio backspread 1x2 (vendo 95%, compro 2 a 85%)</option><option value="delta">Delta hedge (vendita simulata del 50% delle azioni)</option><option value="none">Nessuna (solo confronto)</option></select>
+  <details style="margin-top:8px"><summary style="cursor:pointer" class="mut">Impostazioni avanzate</summary>
+  <div class="g2"><div><label>Prezzo manuale $ (vuoto = automatico)</label><input id="st_spot" inputmode="decimal"></div><div><label>IV manuale % (vuoto = automatica)</label><input id="st_iv" inputmode="decimal"></div></div>
+  <label>Scadenza opzioni in giorni (vuoto = automatica)</label><input id="st_dte" inputmode="numeric">
+  <div class="g2"><div><label>Giorni fino al crollo</label><input id="st_cd" inputmode="numeric" value="5"></div><div><label>Slippage bid/ask (%)</label><input id="st_sl" inputmode="decimal" value="3"></div></div>
+  <div class="g2"><div><label>Skew (punti IV ogni -10% di strike)</label><input id="st_sk" inputmode="decimal" value="0"></div><div><label>Contratti (vuoto = azioni/100)</label><input id="st_nc" inputmode="numeric"></div></div></details>
+  <button id="st_go">Simula</button><div id="st_err"></div></div>
+  <div id="st_out"></div>
+</div>
+
+<div id="p2" style="display:none">
+  <div class="card"><label>Titoli da scansionare (separati da virgola, max 40)</label><textarea id="list" rows="3"></textarea>
+  <div class="g2"><button class="sec" id="usefav">Usa i preferiti</button><button class="sec" id="usedef">Lista base</button></div>
+  <label>Filtri sul risultato</label>
+  <div class="g2"><select id="fl"><option value="">Tutte le letture</option><option value="rialzista">Solo rialziste</option><option value="ribassista">Solo ribassiste</option></select>
+  <select id="fs"><option value="0">Premio call: qualsiasi</option><option value="60">Premio call ≥ 60%</option><option value="70">Premio call ≥ 70%</option><option value="-40">Premio call ≤ 40%</option><option value="-30">Premio call ≤ 30%</option></select></div>
+  <label><input type="checkbox" id="fu" style="width:auto"> solo con attività insolita</label>
+  <button id="scan">Avvia scanner</button><div id="prog" class="mut"></div><div id="serr"></div></div>
+  <div id="sout"></div>
+</div>
+
+<p class="mut"><b>Come leggerlo, onestamente:</b> i dati gratuiti dicono quanti contratti sono stati scambiati e a che prezzo, ma <b>non</b> se chi ha operato stava comprando o vendendo, né se apriva o chiudeva una posizione. La "lettura" (rialzista/ribassista) è quindi un indizio basato su proporzioni, non la prova di cosa fanno i grandi operatori: molte opzioni sono coperture o parti di strategie miste. Lo storico e i preferiti sono salvati in questo browser. Non è consulenza finanziaria; le opzioni possono azzerarsi.</p>
+
+<script>
+const $=id=>document.getElementById(id);
+const n0=x=>x==null?"n/d":Number(x).toLocaleString("it-IT",{maximumFractionDigits:0});
+const n2=x=>x==null?"n/d":Number(x).toLocaleString("it-IT",{minimumFractionDigits:2,maximumFractionDigits:2});
+const money=x=>{x=Math.abs(x);return x>=1e9?n2(x/1e9)+" mld $":x>=1e6?n2(x/1e6)+" mln $":n0(x/1e3)+" mila $"};
+const css=v=>getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+let META={list:[]}, LAST=null;
+function ls(k,d){try{const v=localStorage.getItem(k);return v==null?d:JSON.parse(v)}catch(e){return d}}
+function lsset(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}
+
+/* tema */
+function applyTheme(t){document.documentElement.dataset.theme=t;document.querySelector('meta[name=theme-color]').content=t=="light"?"#f3f5f9":"#0e1117"}
+applyTheme(ls("ol_theme",matchMedia("(prefers-color-scheme: light)").matches?"light":"dark"));
+$("thm").onclick=e=>{e.preventDefault();const t=document.documentElement.dataset.theme=="light"?"dark":"light";lsset("ol_theme",t);applyTheme(t);if(LAST)show(LAST)};
+
+/* rete */
+function hdrs(){const h={};if(META.needs_password){h["X-Pass"]=$("pw").value;lsset("ol_pw",$("pw").value)}return h}
+async function viaPhone(sym){
+  const s=sym.toUpperCase().replace("-",""), idx=["SPX","NDX","VIX","RUT","DJX","XSP"].includes(s)?"_"+s:s;
+  let raw;
+  try{const r=await fetch("https://cdn.cboe.com/api/global/delayed_quotes/options/"+idx+".json");if(!r.ok)throw new Error("risposta "+r.status);raw=await r.text()}
+  catch(e){throw new Error("anche dal telefono la CBOE non risponde ("+e.message+")")}
+  const r2=await fetch("/api/analyse?symbol="+encodeURIComponent(sym),{method:"POST",headers:hdrs(),body:raw});
+  const j=await r2.json();if(!r2.ok)throw new Error(j.error||"errore");return j;
+}
+async function api(sym){
+  const r=await fetch("/api/chain?symbol="+encodeURIComponent(sym),{headers:hdrs()});
+  const j=await r.json();
+  if(r.ok)return j;
+  if(/403|CBOE|connessione/i.test(j.error||"")){
+    try{return await viaPhone(sym)}catch(e){throw new Error((j.error||"errore")+" | Tentativo dal telefono: "+e.message)}
+  }
+  throw new Error(j.error||"errore");
+}
+
+/* storico (nel browser) */
+function snaps(){return ls("ol_snap",{})}
+function saveSnap(r){const s=snaps(),dd=r.trade_date||r.asof;(s[dd]=s[dd]||{})[r.symbol]={pc:r.pc_vol,sh:r.share,sc:r.score,sp:r.spot};
+  const ks=Object.keys(s).sort();while(ks.length>90)delete s[ks.shift()];lsset("ol_snap",s)}
+function history(sym){const s=snaps();return Object.keys(s).sort().filter(d=>s[d][sym]).map(d=>({d,...s[d][sym]}))}
+function prevSnap(date,sym){const h=history(sym).filter(x=>x.d<date);return h.length?h[h.length-1]:null}
+
+/* preferiti */
+const favs=()=>ls("ol_favs",[]);
+function drawFavs(){
+  const f=favs(),s=$("sym").value.trim().toUpperCase();
+  $("fav").textContent=f.includes(s)?"★":"☆";
+  $("favchips").innerHTML=f.map(x=>`<span class="chip" data-s="${x}">${x}</span>`).join("")||'<span class="mut">Tocca ☆ per salvare un titolo tra i preferiti.</span>';
+  document.querySelectorAll("#favchips .chip").forEach(c=>c.onclick=()=>{$("sym").value=c.dataset.s;go()});
+}
+$("fav").onclick=()=>{const s=$("sym").value.trim().toUpperCase();if(!s)return;let f=favs();f=f.includes(s)?f.filter(x=>x!=s):[...f,s].slice(0,40);lsset("ol_favs",f);drawFavs()};
+$("sym").oninput=drawFavs;
+
+/* grafici */
+function scaleX(rows,W,P){const ks=rows.map(r=>r.k),a=Math.min(...ks),b=Math.max(...ks);let st=Infinity;for(let i=1;i<ks.length;i++)st=Math.min(st,ks[i]-ks[i-1]);
+  return {a,b,x:k=>P+(k-a)/((b-a)||1)*(W-P-10),bw:Math.max(2,Math.min(14,(st===Infinity?1:st)/((b-a)||1)*(W-P-10)*0.42))}}
+const LVC={pw:"#ff5c5c",cw:"#3ddc97",mp:"#9b8cff",zg:"#4ea8ff",s1:"#c9a227",s2:"#b0b8c9"};
+function levels(e){return e?[["pw",e.put_wall,"Put wall"],["cw",e.call_wall,"Call wall"],["mp",e.max_pain,"Max pain"],["zg",e.zero_gamma,"Zero γ"],["s1",e.sd1_dn,"-1σ"],["s1",e.sd1_up,"+1σ"],["s2",e.sd2_dn,"-2σ"],["s2",e.sd2_up,"+2σ"]].filter(x=>x[1]!=null).map(x=>({id:x[0],k:x[1],label:x[2]})):[]}
+function xlabels(sc,rows,H,spot,lv){let g="",step=Math.ceil(rows.length/6);rows.forEach((r,i)=>{if(i%step==0)g+=`<text x="${sc.x(r.k)}" y="${H-4}" fill="${css('--mut')}" font-size="11" text-anchor="middle">${r.k}</text>`});
+  if(spot>=sc.a&&spot<=sc.b)g+=`<line x1="${sc.x(spot)}" x2="${sc.x(spot)}" y1="8" y2="${H-20}" stroke="${css('--warn')}" stroke-dasharray="4 3"/><text x="${sc.x(spot)+3}" y="18" fill="${css('--warn')}" font-size="11">prezzo</text>`;
+  (lv||[]).forEach((l,i)=>{if(l.k<sc.a||l.k>sc.b)return;const x=sc.x(l.k),y=30+i*12,c=LVC[l.id],anc=x>400?"end":"start";
+    const dash=(l.id=="s1"||l.id=="s2")?' stroke-dasharray="2 3"':"";g+=`<line x1="${x}" x2="${x}" y1="8" y2="${H-20}" stroke="${c}" stroke-width="1.6"${dash}/><text x="${anc=="end"?x-3:x+3}" y="${y}" fill="${c}" font-size="11" text-anchor="${anc}">${l.label} ${l.k}</text>`});
+  return g}
+function oiChart(rows,spot,key,lv){
+  rows=rows.filter(r=>Math.abs(r.k/spot-1)<=0.15);if(rows.length<3)return '<div class="mut">Pochi strike da mostrare.</div>';
+  const W=640,H=250,P=34,sc=scaleX(rows,W,P),ck=key=="oi"?"coi":"cvol",pk=key=="oi"?"poi":"pvol",mx=Math.max(...rows.map(r=>Math.max(r[ck],r[pk])),1),y=v=>H-22-(v/mx)*(H-44);
+  let g=`<text x="2" y="14" fill="${css('--mut')}" font-size="11">${n0(mx)}</text>`;
+  for(const r of rows){g+=`<rect x="${sc.x(r.k)-sc.bw}" y="${y(r[ck])}" width="${sc.bw}" height="${H-22-y(r[ck])}" fill="${css('--ok')}"/><rect x="${sc.x(r.k)}" y="${y(r[pk])}" width="${sc.bw}" height="${H-22-y(r[pk])}" fill="${css('--bad')}"/>`}
+  return `<svg viewBox="0 0 ${W} ${H}">${g}${xlabels(sc,rows,H,spot,lv)}</svg>`}
+function smileChart(rows,spot,lv){
+  rows=rows.filter(r=>Math.abs(r.k/spot-1)<=0.2);const pts=rows.filter(r=>r.civ||r.piv);if(pts.length<4)return '<div class="mut">Dati di volatilità insufficienti.</div>';
+  const W=640,H=230,P=34,sc=scaleX(rows,W,P),all=pts.flatMap(r=>[r.civ,r.piv]).filter(v=>v),lo=Math.min(...all),hi=Math.max(...all),y=v=>H-22-(v-lo)/((hi-lo)||1)*(H-44);
+  const path=k=>{let d="",on=false;for(const r of rows){const v=r[k];if(v){d+=(on?"L":"M")+sc.x(r.k).toFixed(1)+" "+y(v).toFixed(1);on=true}}return d};
+  return `<svg viewBox="0 0 ${W} ${H}"><text x="2" y="14" fill="${css('--mut')}" font-size="11">${n0(hi)}%</text><text x="2" y="${H-24}" fill="${css('--mut')}" font-size="11">${n0(lo)}%</text><path d="${path('civ')}" fill="none" stroke="${css('--ok')}" stroke-width="2"/><path d="${path('piv')}" fill="none" stroke="${css('--bad')}" stroke-width="2"/>${xlabels(sc,rows,H,spot,lv)}</svg>`}
+function histChart(h){
+  if(h.length<2)return '<div class="mut">Serve almeno un secondo giorno di dati: rifai l\'analisi o lo scanner nei prossimi giorni e il grafico compare qui.</div>';
+  h=h.filter(x=>x.pc!=null).slice(-12);
+  const W=640,H=230,P=40,T=22,B=34,n=h.length,bw=Math.min(40,(W-P-10)/n*0.62);
+  const dev=Math.max(0.25,...h.map(x=>Math.abs(x.pc-1))),hi=1+dev*1.15,lo=1-dev*1.15;
+  const x=i=>P+(i+0.5)*(W-P-10)/n,y=a=>T+(hi-a)/(hi-lo)*(H-T-B);
+  let g=`<rect x="${P}" y="${T}" width="${W-P-10}" height="${y(1)-T}" fill="${css('--bad')}" opacity=".07"/><rect x="${P}" y="${y(1)}" width="${W-P-10}" height="${H-B-y(1)}" fill="${css('--ok')}" opacity=".07"/>`;
+  g+=`<text x="${P+4}" y="${T+12}" fill="${css('--bad')}" font-size="11">più put (ribassista)</text><text x="${P+4}" y="${H-B-5}" fill="${css('--ok')}" font-size="11">più call (rialzista)</text>`;
+  g+=`<line x1="${P}" x2="${W-10}" y1="${y(1)}" y2="${y(1)}" stroke="${css('--ink')}" stroke-width="1.2"/><text x="2" y="${y(1)+4}" fill="${css('--mut')}" font-size="11">1,0</text>`;
+  h.forEach((p,i)=>{const up=p.pc>=1,c=css(up?'--bad':'--ok'),y0=y(1),y1=y(p.pc),top=Math.min(y0,y1),ht=Math.max(2,Math.abs(y1-y0));
+    g+=`<rect x="${x(i)-bw/2}" y="${top}" width="${bw}" height="${ht}" rx="3" fill="${c}"/>`;
+    g+=`<text x="${x(i)}" y="${up?top-4:top+ht+12}" fill="${c}" font-size="11" font-weight="700" text-anchor="middle">${n2(p.pc)}</text>`;
+    g+=`<text x="${x(i)}" y="${H-12}" fill="${css('--mut')}" font-size="10.5" text-anchor="middle">${p.d.slice(8)}/${p.d.slice(5,7)}</text>`});
+  const a=h[h.length-1].pc,b=h[0].pc,dir=a>b+0.03?"in salita: più put rispetto a prima":a<b-0.03?"in discesa: più call rispetto a prima":"stabile";
+  return `<svg viewBox="0 0 ${W} ${H}">${g}</svg><div class="mut">Ogni barra è un giorno: put/call sui volumi. <span class="bad">Rosso sopra 1</span> = prevalgono le put, <span class="ok">verde sotto 1</span> = prevalgono le call. Tendenza: <b>${dir}</b>.</div>`}
+
+
+/* variazione di open interest tra un giorno e l'altro (dati salvati in questo browser, solo dall'Analisi) */
+const OIKEEP=7,OISYMS=25;
+function oiStore(){return ls("ol_oi",{})}
+function oiRows(r){const o={};for(const [e,rows] of Object.entries(r.by_exp||{})){o[e]=rows.filter(x=>Math.abs(x.k/r.spot-1)<=0.15).map(x=>[x.k,x.coi,x.poi,x.cvol,x.pvol])}return o}
+function oiCompare(r){
+  const st=oiStore()[r.symbol]||{},ds=Object.keys(st).filter(d=>d<(r.trade_date||r.asof)).sort();
+  if(!ds.length)return null;
+  const prev=ds[ds.length-1],cur=oiRows(r),old=st[prev],out=[];let dc=0,dp=0,same=0,n=0;
+  for(const [e,rows] of Object.entries(cur)){
+    const om=old[e];if(!om)continue;const map=new Map(om.map(x=>[x[0],x]));
+    for(const x of rows){const o=map.get(x[0]);if(!o)continue;
+      const c=x[1]-o[1],p=x[2]-o[2];dc+=c;dp+=p;n++;if(c===0&&p===0)same++;
+      out.push({e,k:x[0],t:"C",oi0:o[1],oi1:x[1],d:c,vol:o[3]});out.push({e,k:x[0],t:"P",oi0:o[2],oi1:x[2],d:p,vol:o[4]})}}
+  return {prev,dc,dp,n,stale:n>0&&same===n,rows:out.filter(x=>Math.abs(x.d)>=100).sort((a,b)=>Math.abs(b.d)-Math.abs(a.d)).slice(0,10)};
+}
+function oiSave(r){
+  const all=oiStore(),s=all[r.symbol]||{};s[r.trade_date||r.asof]=oiRows(r);
+  const ds=Object.keys(s).sort();while(ds.length>OIKEEP)delete s[ds.shift()];
+  delete all[r.symbol];all[r.symbol]=s;                       // l'ultimo usato va in fondo
+  const ks=Object.keys(all);while(ks.length>OISYMS)delete all[ks.shift()];
+  try{localStorage.setItem("ol_oi",JSON.stringify(all))}catch(e){try{lsset("ol_oi",{[r.symbol]:s})}catch(e2){}}
+}
+function oiCard(c){
+  if(!c)return `<div class="card"><b>Variazione open interest</b><div class="mut">Non ho ancora un giorno precedente di questo titolo. Rifai l'analisi in un'altra giornata di borsa: l'open interest si aggiorna una volta al giorno, quindi il confronto compare dal giorno dopo.</div></div>`;
+  if(c.stale)return `<div class="card"><b>Variazione open interest</b><div class="mut">Rispetto all'analisi del ${c.prev} l'open interest risulta identico. Nel fine settimana e nei festivi non cambia; in un giorno di borsa si aggiorna una volta, di notte, quindi riprova più tardi o domani.</div></div>`;
+  const rd=x=>{const v=Math.max(100,0.5*x.vol);return x.d>=v?["aperture nette","ok"]:x.d<=-v?["chiusure nette","bad"]:["misto","warn"]};
+  let h=`<div class="card"><b>Variazione open interest</b> <span class="mut">(confronto con l'analisi del ${c.prev}: contratti aperti in più o in meno da allora)</span>
+   <div class="row"><span><b class="ok">■ CALL</b> aperte</span><b class="ok">${c.dc>=0?"▲ +":"▼ "}${n0(c.dc)}</b></div>
+   <div class="row"><span><b class="bad">■ PUT</b> aperte</span><b class="bad">${c.dp>=0?"▲ +":"▼ "}${n0(c.dp)}</b></div>`;
+  const mx=Math.max(1,...c.rows.map(x=>Math.abs(x.d)));
+  const pill=(t,cl)=>`<span style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:700;color:${cl=="ok"?"#2f8de0":cl=="bad"?"#e69500":"var(--mut)"};border:1px solid ${cl=="ok"?"#4ea8ff":cl=="bad"?"#e69500":"var(--line)"}">${t}</span>`;
+  h+=c.rows.length?`<table><tr><th>Contratto</th><th>OI prima → ora</th><th>Variazione</th></tr>`+c.rows.map(x=>{const [t,cl]=rd(x),isC=x.t=="C",col=isC?"ok":"bad",w=Math.max(6,Math.round(Math.abs(x.d)/mx*100));
+    return `<tr style="background:${cl=="ok"?"color-mix(in srgb,#4ea8ff 14%,transparent)":cl=="bad"?"color-mix(in srgb,#ffb020 14%,transparent)":"transparent"}"><td style="border-left:4px solid var(--${col})"><b class="${col}">${isC?"CALL":"PUT"} ${n2(x.k)}</b><br><span class="mut">${x.e}</span></td><td>${n0(x.oi0)} → ${n0(x.oi1)}<br><span class="mut">vol ${n0(x.vol)}</span></td><td><b>${x.d>=0?"▲ +":"▼ "}${n0(x.d)}</b><div style="height:6px;border-radius:3px;background:var(--field);margin:4px 0"><i style="display:block;height:100%;width:${w}%;border-radius:3px;background:${x.d>=0?"#4ea8ff":"#e69500"}"></i></div>${pill(t,cl)}</td></tr>`}).join("")+`</table>`:`<div class="mut">Nessun contratto con variazione di almeno 100.</div>`;
+  return h+`<div class="mut">Colore del contratto: <b class="ok">call</b> verde, <b class="bad">put</b> rossa. La freccia ▲▼ dice se i contratti aperti sono aumentati o diminuiti; la barra mostra quanto pesa rispetto agli altri. Sfondo blu = "aperture nette" (contratti nuovi), arancio = "chiusure nette", neutro = "misto". "Aperture nette": l'open interest è salito almeno di metà del volume di quel giorno, quindi molti contratti sembrano nuovi. "Chiusure nette": è sceso di altrettanto. Resta un'inferenza: non si sa chi ha comprato o venduto, e una scadenza passata fa sparire contratti senza che siano stati "chiusi".</div></div>`}
+
+function strikeTable(rows,spot,lv){
+  if(!rows||!rows.length)return "";
+  const near=rows.filter(x=>Math.abs(x.k/spot-1)<=0.15),tag={};
+  (lv||[]).forEach(l=>{if(["pw","cw","mp","zg"].includes(l.id)){const k=near.length?near.reduce((a,b)=>Math.abs(b.k-l.k)<Math.abs(a.k-l.k)?b:a).k:l.k;(tag[k]=tag[k]||[]).push(l.label)}});
+  const body=near.map(x=>`<tr${Math.abs(x.k-spot)<=0.5*(near.length>1?Math.abs(near[1].k-near[0].k):1)?' style="background:var(--field)"':""}><td><b>${n2(x.k)}</b>${tag[x.k]?`<br><span class="warn">${tag[x.k].join(", ")}</span>`:""}</td><td>${n0(x.coi)}</td><td>${n0(x.cvol)}</td><td>${n0(x.poi)}</td><td>${n0(x.pvol)}</td><td class="${(x.cg+x.pg)>=0?"ok":"bad"}">${n2(x.cg+x.pg)}</td></tr>`).join("");
+  return `<details style="margin-top:10px"><summary style="cursor:pointer"><b>Tabella strike con volumi e open interest</b> <span class="mut">(±15% dal prezzo)</span></summary><div style="overflow-x:auto"><table><tr><th>Strike</th><th>Call OI</th><th>Call vol</th><th>Put OI</th><th>Put vol</th><th>GEX netto</th></tr>${body}</table></div><div class="mut">OI = contratti aperti a fine giornata precedente (si aggiorna una volta al giorno). Vol = contratti scambiati oggi finora (ritardo di circa 15 minuti). GEX netto in milioni di $ per 1%: call positivo, put negativo. Riga evidenziata = strike più vicino al prezzo.</div></details>`}
+
+function wcell(v,vin,spot,e){
+  if(v==null)return "n/d";
+  const d=(v/spot-1)*100;let s=n2(v)+`<br><span class="mut">${d>0?"+":""}${n2(d)}%</span>`;
+  if(e&&e.sd1_up!=null){const out=v>e.sd1_up||v<e.sd1_dn;
+    if(vin!=null&&vin!==v)s+=`<br><span class="warn">in ±1σ: ${n2(vin)}</span>`;
+    else if(out&&vin==null)s+=`<br><span class="warn">nessuno in ±1σ</span>`}
+  return s}
+
+let MODE=ls("ol_mode","full");
+function setMode(m){MODE=m;lsset("ol_mode",m);if(LAST)show(LAST)}
+function modeCard(){
+  return `<div class="card"><b>Tipo di lettura dei livelli</b>
+  <div class="tabs" style="margin:8px 0 4px"><button class="${MODE=="intra"?"on":""}" onclick="setMode('intra')">Intraday<br><span style="font-weight:400;font-size:12px">strike vicini</span></button><button class="${MODE=="full"?"on":""}" onclick="setMode('full')">Catena completa<br><span style="font-weight:400;font-size:12px">lungo termine</span></button></div>
+  <div class="mut">${MODE=="intra"?"Intraday: solo scadenze entro 7 giorni e strike vicini al prezzo. È la lettura giusta per chi opera nella giornata, ma i livelli valgono <b>dentro la finestra</b> indicata.":"Catena completa: tutti gli strike e tutte le scadenze (le prime 10). È la lettura di riferimento per i livelli \"veri\"."}</div></div>`}
+function intraCards(r){
+  const I=r.intraday,sp=r.spot;
+  const lab=e=>e.exp=="insieme"?`<b>Insieme</b><br><span class="mut">≤7 gg</span>`:`${e.exp.slice(5)}<br><span class="mut">${e.dte} gg</span>`;
+  const rows=I.rows.map(e=>`<tr style="${e.exp=="insieme"?"background:color-mix(in srgb,#4ea8ff 12%,transparent)":""}"><td>${lab(e)}</td><td class="bad">${e.put_wall==null?"n/d":n2(e.put_wall)}<br><span class="mut">${e.put_wall==null?"":n2((e.put_wall/sp-1)*100)+"%"}</span></td><td class="ok">${e.call_wall==null?"n/d":n2(e.call_wall)}<br><span class="mut">${e.call_wall==null?"":"+"+n2((e.call_wall/sp-1)*100)+"%"}</span></td><td>${e.max_pain_full==null?"—":n2(e.max_pain_full)}</td><td>${e.zero_gamma==null?"n/d":n2(e.zero_gamma)}</td></tr>`).join("");
+  const rows2=I.rows.map(e=>`<tr style="${e.exp=="insieme"?"background:color-mix(in srgb,#4ea8ff 12%,transparent)":""}"><td>${e.exp=="insieme"?"<b>Insieme</b>":e.exp.slice(5)}</td><td class="bad">${e.put_oi_top?n2(e.put_oi_top.k)+"<br><span class='mut'>"+n0(e.put_oi_top.oi)+"</span>":"n/d"}</td><td class="ok">${e.call_oi_top?n2(e.call_oi_top.k)+"<br><span class='mut'>"+n0(e.call_oi_top.oi)+"</span>":"n/d"}</td><td class="${e.gex_net>=0?"ok":"bad"}">${n2(e.gex_net)}</td></tr>`).join("");
+  return `<div class="card"><b>Livelli intraday</b> <span class="mut">(finestra ±${n2(I.window_pct)}%: da ${n2(I.lo)} a ${n2(I.hi)})</span>
+  <table><tr><th>Scadenza</th><th>Put wall</th><th>Call wall</th><th>Max pain*</th><th>Zero γ</th></tr>${rows}</table>
+  <div class="mut">*Il max pain è sempre calcolato sulla <b>catena intera</b>, perché con pochi strike verrebbe falsato verso il centro. Put wall, call wall e zero gamma sono calcolati solo sugli strike della finestra: la finestra è pari a due deviazioni standard di una giornata di borsa (tra 2% e 10% del prezzo), calcolata sulla volatilità implicita della prima scadenza. Scadenze: entro 7 giorni, al massimo 5. La riga <b>Insieme</b> somma gamma e contratti di tutte le scadenze vicine strike per strike: è il muro complessivo della giornata, mentre le altre righe mostrano il contributo di ogni singola scadenza.</div></div>
+  <div class="card"><b>Fascia di un giorno</b> <span class="mut">(IV ${I.iv==null?"n/d":n2(I.iv)+"%"}, 1 giorno di borsa)</span>
+  <div class="row"><span>±1σ</span><b>${n2(I.sd1_dn)} – ${n2(I.sd1_up)}</b></div>
+  <div class="row"><span>±2σ</span><b>${n2(I.sd2_dn)} – ${n2(I.sd2_up)}</b></div>
+  <div class="mut">Prezzo × IV × √(1/252). Entro ±1σ resta circa il 68% delle giornate, entro ±2σ circa il 95%, se la volatilità implicita è giusta: i gap e le notizie fanno eccezione.</div></div>
+  <div class="card"><b>Strike con più contratti aperti e GEX netto</b> <span class="mut">(solo nella finestra)</span>
+  <table><tr><th>Scadenza</th><th>Più put aperte</th><th>Più call aperte</th><th>GEX netto mln $</th></tr>${rows2}</table>
+  <div class="mut">GEX netto = gamma delle call meno gamma delle put sugli strike della finestra, in milioni di $ per 1%.</div></div>`}
+
+/* analisi */
+function ageText(r){if(!r.fetched)return "";const m=Math.round((Date.now()/1000-r.fetched)/60);return m<=0?"scaricati ora":m<60?`scaricati ${m} min fa`:`scaricati ${Math.round(m/60)} ore fa`}
+
+/* pre-apertura: prezzo del broker inserito a mano */
+function pmCard(r){
+  const sv=ls("ol_pm_"+r.symbol,{}),I=r.intraday,e0=(r.expiries||[])[0]||{};
+  const num=v=>{const x=parseFloat(String(v).replace(",","."));return isFinite(x)&&x>0?x:null};
+  const X=(window.__alp||{})[r.symbol],stale=!!(X&&X.ok&&X.age_min>120),xo=X&&X.ok&&!stale?X:null,ref=num(sv.ref)||(xo&&xo.ref)||null,pm=num(sv.pm)||(xo&&xo.price)||null;
+  const xt=xo?new Date(xo.t*1000).toLocaleTimeString("it-IT",{hour:"2-digit",minute:"2-digit"}):"";
+  let src="";
+  const ageT=m=>m<60?m+" min":m<1440?Math.round(m/60)+" ore":Math.round(m/1440)+" giorni";
+  if(META.ext&&stale){const t0=new Date(X.t*1000).toLocaleString("it-IT",{weekday:"short",hour:"2-digit",minute:"2-digit"});src=`<div class="warn" style="margin-top:6px">Alpaca ha solo un ultimo scambio vecchio di ${ageT(X.age_min)} (${X.phase}, ${t0}): non lo uso, perché non rappresenta il prezzo di adesso. Inserisci a mano il prezzo del tuo broker.${X.feed&&X.feed.startsWith("iex")?" Il feed gratuito IEX non ha scambi prima delle 8:00 ET (14:00 in Italia).":""}</div>`}
+  else if(META.ext){src=xo?`<div class="mut" style="margin-top:6px">Dati automatici da Alpaca (${xo.feed==="iex"?"solo borsa IEX":xo.feed}): ultimo scambio <b>${n2(xo.price)} $</b> in ${xo.phase}, alle ${xt} (ora italiana, ritardo circa ${ageT(xo.age_min)})${xo.ref?`; chiusura di riferimento ${n2(xo.ref)} $`:""}. Se scrivi dei numeri nei campi, usa quelli.</div>`:X&&!X.ok?`<div class="warn" style="margin-top:6px">Alpaca: ${X.error||"non disponibile"}. Puoi inserire i prezzi a mano.</div>`:`<div class="mut" style="margin-top:6px">Sto chiedendo il prezzo ad Alpaca…</div>`}
+  let b=`<div class="card"><b>Pre-apertura: inserisci i prezzi del tuo broker</b>
+  <div class="mut">${META.ext?"Il prezzo fuori orario arriva da Alpaca. Se i numeri del tuo broker sono diversi, scrivili qui sotto: hanno la precedenza.":"Il feed gratuito non ha il mercato notturno. Scrivi qui la chiusura e il prezzo pre-market che vedi sul broker: l'app calcola il gap e lo confronta con i livelli."}</div>
+  <div class="inl" style="margin-top:8px"><div style="flex:1"><label>Chiusura ufficiale</label><input id="pmref" inputmode="decimal" placeholder="${xo&&xo.ref?n2(xo.ref):n2(r.spot)}" value="${sv.ref||""}"></div><div style="flex:1"><label>Prezzo pre-market</label><input id="pmpx" inputmode="decimal" placeholder="${xo?n2(xo.price):"es. 148,51"}" value="${sv.pm||""}"></div></div>
+  <button id="pmgo">Calcola il gap</button>${META.ext?'<button id="pmalp" class="sec">Aggiorna da Alpaca</button>':""}${src}`;
+  if(pm){
+    const base=ref||r.spot,gap=pm-base,gp=gap/base*100,dd=I?I.daily_sd/r.spot*base:null,k=dd?Math.abs(gap)/dd:null;
+    const off=ref&&Math.abs(ref/r.spot-1)>0.03;
+    b+=`<div style="margin-top:10px"><span class="big ${gap>=0?"ok":"bad"}">${gap>=0?"+":""}${n2(gp)}%</span> <span class="mut">${gap>=0?"+":""}${n2(gap)} $ rispetto a ${n2(base)} $</span></div>`;
+    if(k!=null)b+=`<div>Gap = <b>${n2(k)}σ</b> di una giornata (±1σ = ±${n2(dd)} $). <span class="${k>=2?"bad":k>=1?"warn":"ok"}">${k>=2?"Evento forte: i livelli di ieri sono probabilmente superati.":k>=1?"Gap rilevante: leggere i livelli con cautela.":"Gap normale: i livelli restano utilizzabili."}</span></div>`;
+    if(ref&&!off){const dpc=(ref/r.spot-1)*100;b+=`<div class="${Math.abs(dpc)>1.5?"warn":"mut"}" style="margin-top:6px">Prezzo dell'analisi ${n2(r.spot)} $ contro la tua chiusura ${n2(ref)} $: differenza ${dpc>=0?"+":""}${n2(dpc)}%.${Math.abs(dpc)>1.5?" I livelli sono calcolati sul prezzo dell'analisi, quindi spostali mentalmente di questa differenza.":""}</div>`}
+    if(off)b+=`<div class="bad" style="margin-top:6px">Attenzione: il prezzo dell'analisi (${n2(r.spot)} $) è molto diverso dalla tua chiusura (${n2(ref)} $). I dati dell'app non sono allineati al mercato, quindi i livelli non sono confrontabili: rifai l'analisi e controlla la data della seduta.</div>`;
+    else{const lv=[];for(const [nm,v] of [["put wall",e0.put_wall],["call wall",e0.call_wall],["zero γ",e0.zero_gamma],["−1σ giorno",I&&I.sd1_dn],["+1σ giorno",I&&I.sd1_up]]){if(v!=null)lv.push(`${nm} ${n2(v)} (${pm>v?"sopra":"sotto"}, ${n2(Math.abs(pm/v-1)*100)}%)`)}
+      if(lv.length)b+=`<div class="mut" style="margin-top:6px">Il pre-market rispetto ai livelli della scadenza più vicina: ${lv.join(", ")}.</div>`}
+  }
+  return b+`<div class="mut" style="margin-top:6px">Non è una previsione dell'apertura: il prezzo pre-market è poco liquido. Controlla anche volume pre-market e notizie sul titolo.</div></div>`;
+}
+
+window.__alp=window.__alp||{};
+async function alpFetch(sym,force){
+  if(!META.ext||sym.startsWith("_"))return;
+  const c=window.__alp[sym];if(!force&&c&&c.at&&Date.now()-c.at<45000)return;
+  try{const r=await fetch("/api/ext?symbol="+encodeURIComponent(sym),{headers:hdrs()});const j=await r.json();j.at=Date.now();window.__alp[sym]=j}
+  catch(e){window.__alp[sym]={ok:false,error:"server non raggiungibile",at:Date.now()}}
+  if(LAST&&LAST.symbol===sym)show(LAST)
+}
+function show(r,saved){
+  LAST=r;
+  const c=r.label=="rialzista"?"ok":r.label=="ribassista"?"bad":"warn";
+  const share=(r.call_premium+r.put_premium)>0?100*r.call_premium/(r.call_premium+r.put_premium):50;
+  const exps=Object.keys(r.by_exp||{}),sel=window.__exp&&exps.includes(window.__exp)?window.__exp:(exps.includes(r.near_exp)?r.near_exp:exps[0]);
+  let h=`<div class="card"><div class="mut">${r.symbol} · ${n2(r.spot)} $ · seduta del ${r.trade_date||r.asof} · ${n0(r.contracts)} contratti · <span class="age">${saved?"ultima analisi salvata (offline)":ageText(r)}</span></div>
+   <div class="big ${c}">Lettura: ${r.label}</div>
+   ${r.why.map(w=>`<div class="mut">• ${w}</div>`).join("")||'<div class="mut">Pochi scambi per trarre una lettura.</div>'}</div>`;
+  h+=pmCard(r);
+  h+=wyCard(r);
+  h+=`<div class="card"><b>Chi sta scambiando cosa</b>
+   <div class="row"><span>Volume call / put</span><b>${n0(r.cvol)} / ${n0(r.pvol)}</b></div>
+   <div class="row"><span>Rapporto put/call sui volumi</span><b>${n2(r.pc_vol)}</b></div>
+   <div class="row"><span>Rapporto put/call sull'open interest</span><b>${n2(r.pc_oi)}</b></div>
+   <div class="row"><span>Premio scambiato call</span><b class="ok">${money(r.call_premium)}</b></div>
+   <div class="row"><span>Premio scambiato put</span><b class="bad">${money(r.put_premium)}</b></div>
+   <div class="bar"><i style="width:${share.toFixed(0)}%"></i></div><div class="mut">verde = quota di premio su call (${share.toFixed(0)}%)</div>
+   <div class="row"><span>Skew (put - call, 25 delta, ~30 gg)</span><b>${r.skew==null?"n/d":(r.skew>0?"+":"")+n2(r.skew)+" pt"}</b></div>
+   <div class="row"><span>Esposizione gamma stimata</span><b class="${r.gex>=0?"ok":"bad"}">${n0(r.gex)} mln $ / 1%</b></div>
+   <div class="mut">Gamma positiva: di solito i prezzi tendono a smorzarsi; negativa: i movimenti possono amplificarsi. Stima con ipotesi forti.</div></div>`;
+  h+=`<div class="card"><b>Tendenza negli ultimi giorni</b>${histChart(history(r.symbol))}</div>`;
+  h+=saved?"":oiCard(oiCompare(r));
+  const LV=levels((r.expiries||[]).find(e=>e.exp==sel));
+  if(exps.length){
+    h+=`<div class="card"><b>Strike per scadenza</b><select id="expsel" style="margin-top:6px">${exps.map(e=>`<option ${e==sel?"selected":""}>${e}</option>`).join("")}</select>
+    <label>Open interest (contratti aperti) <span class="ok">■ call</span> <span class="bad">■ put</span></label>${oiChart(r.by_exp[sel],r.spot,"oi",LV)}
+    <label>Volume di oggi <span class="ok">■ call</span> <span class="bad">■ put</span></label>${oiChart(r.by_exp[sel],r.spot,"vol",LV)}
+    <label>Volatilità implicita per strike (smile) <span class="ok">■ call</span> <span class="bad">■ put</span></label>${smileChart(r.by_exp[sel],r.spot,LV)}
+    <div class="mut">Linee: <span style="color:#ff5c5c">put wall</span>, <span style="color:#3ddc97">call wall</span>, <span style="color:#9b8cff">max pain</span>, <span style="color:#4ea8ff">zero gamma</span>, <span style="color:#c9a227">±1σ</span> e <span style="color:#b0b8c9">±2σ</span> (puntini); tratteggiata gialla = prezzo attuale. Più alte sono le barre, più contratti ci sono a quello strike.</div>${strikeTable(r.by_exp[sel],r.spot,LV)}</div>`;
+  }
+  h+=modeCard();
+  if(MODE=="intra"&&r.intraday){h+=idCard(r)+intraCards(r)}else{
+  {const L=(r.expiries||[]).map(e=>`<tr><td>${e.exp.slice(5)}<br><span class="mut">${e.dte} gg</span></td><td class="bad">${wcell(e.put_wall,e.put_wall_in,r.spot,e)}</td><td class="ok">${wcell(e.call_wall,e.call_wall_in,r.spot,e)}</td><td>${e.max_pain==null?"n/d":n2(e.max_pain)}</td><td>${e.zero_gamma==null?"n/d":n2(e.zero_gamma)}</td></tr>`).join(""),T=r.totals||{};
+  h+=`<div class="card"><b>Livelli per scadenza</b><table><tr><th>Scadenza</th><th>Put wall</th><th>Call wall</th><th>Max pain</th><th>Zero γ</th></tr>${L}<tr><td><b>Tutte</b><br><span class="mut">${(r.expiries||[]).length} scad.</span></td><td class="bad">${wcell(T.put_wall,null,r.spot,null)}</td><td class="ok">${wcell(T.call_wall,null,r.spot,null)}</td><td>${T.max_pain==null?"n/d":n2(T.max_pain)}</td><td>${T.zero_gamma==null?"n/d":n2(T.zero_gamma)}</td></tr></table>
+  <div class="mut">Definizioni complete in fondo alla pagina. <b>Put/Call wall</b>: strike con più <b>gamma × open interest</b> sul lato put (fino allo strike al denaro) e sul lato call (dallo strike al denaro in su): è lì che la copertura di chi fa mercato pesa di più. Sotto ogni muro c'è la distanza dal prezzo; se il muro è fuori dalla fascia ±1σ, sotto compare quello più vicino <b>dentro</b> la fascia (la zona dove il prezzo arriva più spesso). <b>Max pain</b>: calcolato su tutta la catena. <b>Zero γ</b>: n/d = nessun passaggio per zero entro ±15%.</div></div>`}
+  {const G=(r.expiries||[]).map(e=>`<tr><td>${e.exp.slice(5)}<br><span class="mut">${e.dte} gg</span></td><td class="bad">${e.put_oi_top?n2(e.put_oi_top.k)+"<br><span class='mut'>"+n0(e.put_oi_top.oi)+"</span>":"n/d"}</td><td class="ok">${e.call_oi_top?n2(e.call_oi_top.k)+"<br><span class='mut'>"+n0(e.call_oi_top.oi)+"</span>":"n/d"}</td><td class="${e.gex_net>=0?"ok":"bad"}">${e.gex_net==null?"n/d":n2(e.gex_net)}</td></tr>`).join(""),T2=r.totals||{};
+  h+=`<div class="card"><b>Strike con più contratti aperti e GEX netto</b><table><tr><th>Scadenza</th><th>Più put aperte</th><th>Più call aperte</th><th>GEX netto mln $</th></tr>${G}<tr><td><b>Tutte</b></td><td class="bad">${T2.put_oi_top?n2(T2.put_oi_top.k)+"<br><span class='mut'>"+n0(T2.put_oi_top.oi)+"</span>":"n/d"}</td><td class="ok">${T2.call_oi_top?n2(T2.call_oi_top.k)+"<br><span class='mut'>"+n0(T2.call_oi_top.oi)+"</span>":"n/d"}</td><td>-</td></tr></table>
+  <div class="mut">Qui si conta solo quanti contratti sono aperti, senza pesare la gamma: sono strike importanti ma, se lontani dal prezzo, contano poco per le coperture. Sotto ogni strike c'è il numero di contratti. GEX netto = gamma delle call meno gamma delle put, in milioni di $ per un movimento dell'1%.</div></div>`}
+  }
+  {const S=(r.expiries||[]).map(e=>`<tr><td>${e.exp.slice(5)}<br><span class="mut">${e.dte} gg</span></td><td>${e.sd2_dn==null?"n/d":n2(e.sd2_dn)}</td><td>${e.sd1_dn==null?"n/d":n2(e.sd1_dn)}</td><td>${e.sd1_up==null?"n/d":n2(e.sd1_up)}</td><td>${e.sd2_up==null?"n/d":n2(e.sd2_up)}</td></tr>`).join("");
+  h+=`<div class="card"><b>Prima e seconda deviazione standard</b><table><tr><th>Scadenza</th><th>-2σ</th><th>-1σ</th><th>+1σ</th><th>+2σ</th></tr>${S}</table>
+  <div class="mut">Fasce di prezzo che il mercato, tramite la volatilità implicita (IV al denaro), considera plausibili fino a quella scadenza: prezzo × IV × √(giorni/365). Entro ±1σ dovrebbe stare circa il 68% dei casi, entro ±2σ circa il 95%, <b>se</b> la volatilità implicita è giusta e i prezzi seguono una curva a campana, cosa che nei crolli e nei gap non succede. Sono riferimenti statistici, non previsioni.</div></div>`}
+  h+=vcCard(r);
+  h+=nrCard(r);
+  h+=`<div class="card"><b>Scadenze</b><table><tr><th>Scadenza</th><th>IV ATM</th><th>Mov. atteso</th><th>Max pain</th><th>P/C vol</th></tr>`
+   +r.expiries.map(e=>`<tr><td>${e.exp}<br><span class="mut">${e.dte} gg</span></td><td>${e.atm_iv==null?"n/d":n2(e.atm_iv)+"%"}</td><td>${e.move_pct==null?"n/d":"±"+n2(e.move_pct)+"%"}</td><td>${e.max_pain==null?"n/d":n2(e.max_pain)}</td><td>${e.cvol?n2(e.pvol/e.cvol):"n/d"}</td></tr>`).join("")
+   +`</table><div class="mut">Movimento atteso = costo dello straddle sul prezzo: quanto il mercato "paga" per un movimento fino a quella scadenza.</div></div>`;
+  h+=`<div class="card"><b>Attività insolita</b> <span class="mut">(volume ≥ open interest, almeno 50.000 $ di premio)</span>`;
+  h+=r.unusual.length?`<table><tr><th>Contratto</th><th>Vol</th><th>OI</th><th>Premio</th></tr>`+r.unusual.map(u=>`<tr><td>${u.type=="C"?"CALL":"PUT"} ${n2(u.k)}<br><span class="mut">${u.exp} · IV ${u.iv}%</span></td><td>${n0(u.vol)}</td><td>${n0(u.oi)}</td><td>${money(u.premium)}</td></tr>`).join("")+`</table>`:`<div class="mut">Nessun contratto fuori dall'ordinario.</div>`;
+  const DEF=`<div class="card"><details><summary style="cursor:pointer"><b>Definizioni e come sono calcolati i livelli</b></summary>
+  <div class="mut" style="margin-top:8px">
+  <p><b>Open interest (OI)</b>: numero di contratti aperti a fine giornata precedente. Si aggiorna una volta al giorno: durante la seduta non cambia.</p>
+  <p><b>Volume</b>: contratti scambiati oggi, con un ritardo di circa 15 minuti. Un volume alto con OI invariato indica scambi oggi; si vede se sono aperture o chiusure solo l'OI del giorno dopo.</p>
+  <p><b>GEX di uno strike</b>: gamma × open interest × 100 × prezzo² × 1%, in milioni di $. Le call contano positivo, le put negativo, con l'ipotesi classica che i clienti comprino e chi fa mercato venda. La gamma di ogni contratto è quella del feed CBOE.</p>
+  <p><b>Call wall</b>: tra gli strike dallo strike al denaro in su, quello con più GEX delle call. <b>Put wall</b>: tra gli strike fino allo strike al denaro, quello con più GEX delle put. Sono i livelli dove le coperture di chi fa mercato pesano di più; la gamma è massima vicino al prezzo, quindi i muri tendono a stare vicini.</p>
+  <p><b>Come usare i muri per operare</b>: il muro sulla catena intera è il livello "vero" ma può essere lontano dal prezzo (per esempio +30%): in quel caso ha poco valore operativo a breve. Per questo sotto compare anche quello entro ±1σ. Se i due coincidono, il livello è sia importante sia raggiungibile.</p>
+  <p><b>Strike con più contratti aperti</b>: conta solo l'OI, senza gamma. Può essere lontano dal prezzo; è un'altra cosa rispetto al muro.</p>
+  <p><b>Max pain</b>: lo strike a cui il valore totale a scadenza di tutte le opzioni aperte (call e put, su <b>tutta</b> la catena della scadenza) è minimo. Se si leggono solo pochi strike intorno al prezzo, il risultato viene falsato verso il centro.</p>
+  <p><b>Zero gamma</b>: prezzo in cui il GEX netto cambia segno, ricalcolando la gamma di ogni contratto per prezzi da -15% a +15% (Black-Scholes con la volatilità del contratto). "n/d" se non c'è passaggio per zero in quella fascia.</p>
+  <p><b>±1σ e ±2σ</b>: prezzo × IV al denaro × √(giorni/365), sopra e sotto il prezzo (68% e 95% se la IV fosse giusta).</p>
+  <p><b>Tutte</b>: le prime 10 scadenze insieme (strike sommati).</p>
+  <p><b>Modalità intraday</b>: considera solo le scadenze entro 7 giorni (al massimo 5) e gli strike entro ±2σ di una giornata di borsa dal prezzo (tra 2% e 10%). Serve a vedere i livelli che contano nella giornata, ma i risultati valgono solo dentro quella finestra; il max pain resta sulla catena intera.</p>
+  <p>Tutti questi livelli sono riferimenti basati su dati ritardati e su ipotesi: non sono previsioni né consulenza finanziaria.</p></div></details></div>`;
+  $("out").innerHTML=h+`</div>`+DEF;
+  const ir=$("id_re");if(ir)ir.onclick=()=>{window.__id[r.symbol]=null;show(LAST)};
+  const wo=$("wy_open");if(wo)wo.onclick=()=>{$("wy_sym").value=r.symbol;tab(5);wyShow(window.__wy[r.symbol].j)};
+  const pa=$("pmalp");if(pa)pa.onclick=()=>{lsset("ol_pm_"+r.symbol,{ref:"",pm:""});alpFetch(r.symbol,true)};
+  const pg=$("pmgo");if(pg)pg.onclick=()=>{lsset("ol_pm_"+r.symbol,{ref:$("pmref").value.trim(),pm:$("pmpx").value.trim()});show(LAST,saved)};
+  const es=$("expsel");if(es)es.onchange=()=>{window.__exp=es.value;show(LAST,saved)};
+}
+async function go(sym){
+  sym=(sym||$("sym").value).trim().toUpperCase();$("sym").value=sym;drawFavs();
+  $("err").textContent="";$("go").disabled=true;$("go").textContent="Scarico…";
+  try{const r=await api(sym);r.share=(r.call_premium+r.put_premium)>0?100*r.call_premium/(r.call_premium+r.put_premium):50;saveSnap(r);lsset("ol_last_"+sym,r);window.__exp=null;show(r);oiSave(r);vhSave(r);alpFetch(sym);wyAuto(sym);vcAuto(r)}
+  catch(e){$("err").textContent=e.message;const old=ls("ol_last_"+sym,null);if(old){window.__exp=null;show(old,true)}}
+  $("go").disabled=false;$("go").textContent="Analizza";
+}
+$("go").onclick=()=>go();
+
+/* scanner */
+let running=false,ROWS=[],BAD=[];
+$("usefav").onclick=()=>{const f=favs();if(f.length)$("list").value=f.join(", ")};
+$("usedef").onclick=()=>{$("list").value=(META.list||[]).join(", ")};
+["fl","fs","fu"].forEach(i=>$(i).onchange=()=>drawScan());
+$("scan").onclick=async()=>{
+  if(running)return;running=true;$("scan").disabled=true;$("serr").textContent="";$("sout").innerHTML="";ROWS=[];BAD=[];
+  const syms=$("list").value.split(/[,\s]+/).map(s=>s.trim().toUpperCase()).filter(Boolean).slice(0,40);
+  lsset("ol_list",$("list").value);
+  for(let i=0;i<syms.length;i++){
+    $("prog").textContent=`Leggo ${syms[i]} (${i+1}/${syms.length})…`;
+    try{const r=await api(syms[i]);r.share=(r.call_premium+r.put_premium)>0?100*r.call_premium/(r.call_premium+r.put_premium):50;ROWS.push(r);saveSnap(r);drawScan()}
+    catch(e){BAD.push(syms[i]+": "+e.message);if(/Password|Troppe/.test(e.message))break}
+  }
+  $("prog").textContent=`Fatto: ${ROWS.length} titoli letti.`;drawScan();running=false;$("scan").disabled=false;
+};
+function drawScan(){
+  const fl=$("fl").value,fs=Number($("fs").value),fu=$("fu").checked;
+  let s=ROWS.filter(r=>(!fl||r.label==fl)&&(!fs||(fs>0?r.share>=fs:r.share<=-fs))&&(!fu||r.unusual_count>0));
+  s.sort((a,b)=>b.score-a.score||b.share-a.share);
+  let h=`<div class="card"><div class="mut">${s.length} su ${ROWS.length} titoli dopo i filtri</div><table><tr><th>Titolo</th><th>P/C vol</th><th>Premio call</th><th>Lettura</th><th>Insolite</th><th>Vs prima</th></tr>`;
+  for(const r of s){
+    const c=r.label=="rialzista"?"ok":r.label=="ribassista"?"bad":"warn",p=prevSnap(r.trade_date||r.asof,r.symbol);
+    const d=p&&r.pc_vol!=null&&p.pc!=null?(r.pc_vol-p.pc):null;
+    h+=`<tr class="click" data-s="${r.symbol}"><td><b>${r.symbol}</b><br><span class="mut">${n2(r.spot)}</span></td><td>${n2(r.pc_vol)}</td><td>${r.share.toFixed(0)}%</td><td class="${c}">${r.label}</td><td>${r.unusual_count||0}</td><td>${d==null?"-":(d>0?"+":"")+n2(d)}<br><span class="mut">${p?p.d.slice(5):""}</span></td></tr>`;
+  }
+  h+=`</table><div class="mut">"Vs prima" = variazione del put/call rispetto all'ultimo giorno salvato su questo telefono. Tocca una riga per l'analisi completa.</div></div>`;
+  $("sout").innerHTML=h;$("serr").textContent=BAD.length?"Non letti: "+BAD.join(" | "):"";
+  document.querySelectorAll("#sout tr.click").forEach(t=>t.onclick=()=>{tab(1);go(t.dataset.s)});
+}
+
+
+/* rotazione tra settori */
+async function rotGo(){
+  const b=$("rotgo");b.disabled=true;b.textContent="Carico…";$("roterr").textContent="";
+  try{const r=await fetch("/api/rotation",{headers:hdrs()}),j=await r.json();
+    if(!r.ok||!j.ok)throw new Error(j.error||"errore");
+    window.__rot=j;rotShow(j)}
+  catch(e){$("roterr").textContent=(e.message||"errore")+" — su Render servono le chiavi Alpaca."}
+  b.disabled=false;b.textContent="Aggiorna"}
+function rotShow(j){
+  const cell=v=>v==null?'<td class="mut">n/d</td>':`<td class="${v>=0?"ok":"bad"}"><b>${v>=0?"+":""}${n2(v)}%</b></td>`;
+  const rel=(v,s)=>s==="SPY"?`<br><span class="mut" style="font-size:12px">riferimento</span>`:v==null?"":`<br><span class="${v>=0?"ok":"bad"}" style="font-size:12px">${v>=0?"+":""}${n2(v)} vs S&P</span>`;
+  let h="";
+  if(j.read&&j.read.length)h+=`<div class="card"><b>Lettura</b>${j.read.map(x=>`<div style="margin-top:6px"><span class="mut">${x.label}:</span> ${x.text} <span class="mut">(${x.down}/${x.n} settori in calo)</span></div>`).join("")}<div class="mut" style="margin-top:8px">Rotazione = i soldi escono da un settore ed entrano in altri (altri settori in salita). Fuga dal rischio = scende quasi tutto e salgono solo i rifugi, come i titoli di Stato. Una sola seduta non basta per concludere: conta la persistenza su più giorni.</div></div>`;
+  const day=j.rows[0]?j.rows[0].day:"";
+  h+=`<div class="card"><b>Rendimenti</b> <span class="mut">(ultima barra: ${day})</span><table><tr><th>Settore</th><th>1 seduta</th><th>5 sedute</th><th>20 sedute</th></tr>`
+   +j.rows.map(r=>`<tr><td><b>${r.sym}</b><br><span class="mut">${r.name}</span></td>${cell(r.r1)}<td class="${r.r5==null?"mut":r.r5>=0?"ok":"bad"}">${r.r5==null?"n/d":'<b>'+(r.r5>=0?"+":"")+n2(r.r5)+"%</b>"}${rel(r.rel5,r.sym)}</td><td class="${r.r20==null?"mut":r.r20>=0?"ok":"bad"}">${r.r20==null?"n/d":'<b>'+(r.r20>=0?"+":"")+n2(r.r20)+"%</b>"}${rel(r.rel20,r.sym)}</td></tr>`).join("")
+   +`</table><div class="mut">"vs S&P" = differenza rispetto all'S&P 500 (SPY) nello stesso periodo: positiva, il settore fa meglio dell'indice. Se la seduta di oggi è ancora in corso, l'ultima barra è parziale e ritardata di 15 minuti.</div></div>`;
+  $("rotout").innerHTML=h}
+
+/* flussi: lettura Wyckoff */
+window.__wy=window.__wy||{};
+const WYCOL=b=>b>0?"ok":b<0?"bad":"mut";
+function wyChart(s,ev){
+  const W=640,H=330,P=44,R=8,n=s.length,xw=(W-P-R)/n;
+  const x=i=>P+(i+0.5)*xw;
+  const hi=Math.max(...s.map(a=>a.h)),lo=Math.min(...s.map(a=>a.l)),py=v=>14+(hi-v)/((hi-lo)||1)*150;
+  const vmax=Math.max(...s.map(a=>a.v)),vy=v=>H-92-v/vmax*52;
+  const ad=s.map(a=>a.adl),amx=Math.max(...ad),amn=Math.min(...ad),ay=v=>H-12-(v-amn)/((amx-amn)||1)*54;
+  let g=`<text x="2" y="22" fill="${css('--mut')}" font-size="11">${n2(hi)}</text><text x="2" y="${py(lo)}" fill="${css('--mut')}" font-size="11">${n2(lo)}</text>`;
+  g+=`<path d="${s.map((a,i)=>(i?"L":"M")+x(i).toFixed(1)+" "+py(a.c).toFixed(1)).join("")}" fill="none" stroke="${css('--ink')}" stroke-width="1.8"/>`;
+  g+=`<path d="${s.map((a,i)=>(i?"L":"M")+x(i).toFixed(1)+" "+py(a.s50).toFixed(1)).join("")}" fill="none" stroke="${css('--warn')}" stroke-width="1.2" stroke-dasharray="4 3"/>`;
+  const idx={};s.forEach((a,i)=>idx[a.d]=i);
+  ev.forEach(e=>{const i=idx[e.d];if(i==null)return;const up=e.bias>0,cx=x(i),cy=up?py(s[i].l)+9:py(s[i].h)-9,c=css(up?'--ok':'--bad');
+    g+=`<path d="${up?`M${cx-5} ${cy+4}L${cx+5} ${cy+4}L${cx} ${cy-5}Z`:`M${cx-5} ${cy-4}L${cx+5} ${cy-4}L${cx} ${cy+5}Z`}" fill="${c}"/>`});
+  g+=`<text x="2" y="${H-92}" fill="${css('--mut')}" font-size="10">volume</text>`;
+  s.forEach((a,i)=>{g+=`<rect x="${x(i)-xw*0.35}" y="${vy(a.v)}" width="${xw*0.7}" height="${H-92-vy(a.v)}" fill="${css(a.up?'--ok':'--bad')}" opacity=".75"/>`});
+  g+=`<text x="2" y="${H-62}" fill="${css('--mut')}" font-size="10">flusso A/D</text><path d="${s.map((a,i)=>(i?"L":"M")+x(i).toFixed(1)+" "+ay(a.adl).toFixed(1)).join("")}" fill="none" stroke="${css('--ok')}" stroke-width="1.6"/>`;
+  [0,Math.floor(n/2),n-1].forEach(i=>{g+=`<text x="${x(i)}" y="${H}" fill="${css('--mut')}" font-size="10" text-anchor="middle">${s[i].d.slice(8)}/${s[i].d.slice(5,7)}</text>`});
+  return `<svg viewBox="0 0 ${W} ${H+4}">${g}</svg><div class="mut">Linea nera = chiusura, tratteggio giallo = media a 50 sedute, <span class="ok">▲</span>/<span class="bad">▼</span> = eventi di forza/debolezza, sotto i volumi (verde seduta rialzista, rosso ribassista) e il flusso A/D.</div>`}
+function wyShow(j){
+  const bc=j.bias=="rialzista"?"ok":j.bias=="ribassista"?"bad":"mut",F=j.flow;
+  const pill=(t,c)=>`<span style="display:inline-block;padding:2px 10px;border-radius:999px;font-weight:700;border:1px solid var(--${c=="mut"?"line":c});color:var(--${c})">${t}</span>`;
+  let h=`<div class="card"><b>${j.symbol}</b> <span class="mut">ultima seduta completa: ${j.asof} · ${n2(j.price)} $</span>
+   <div class="big" style="margin:6px 0">${j.phase}</div>
+   <div>${pill("lettura "+j.bias,bc)} ${pill("confidenza "+j.confidence,"mut")}</div>
+   <div class="mut" style="margin-top:6px">Tendenza: ${j.trend=="su"?"sopra la media a 50 sedute":j.trend=="giu"?"sotto la media a 50 sedute":"mista"} · posizione nell'intervallo di 60 sedute: ${j.pos60}% (0 = minimo, 100 = massimo)</div></div>`;
+  h+=`<div class="card"><b>Perché</b>${j.reasons.map(x=>`<div style="margin-top:6px">• ${x}</div>`).join("")}
+   <div class="mut" style="margin-top:8px">Ultimo volume: ${n2(F.vol_last)}× la media delle 20 sedute precedenti. Flusso A/D a 20 sedute: ${F.adl20>=0?"+":""}${n2(F.adl20)} (positivo = chiusure verso i massimi con volume).</div></div>`;
+  h+=`<div class="card"><b>Grafico (90 sedute)</b>${wyChart(j.series,j.events)}</div>`;
+  h+=`<div class="card"><b>Eventi recenti</b>`+(j.events.length?`<table><tr><th>Data</th><th>Evento</th><th>Volume</th></tr>`+j.events.map(e=>`<tr><td>${e.d.slice(5)}<br><span class="mut">${e.age==0?"ultima seduta":e.age+" sedute fa"}</span></td><td class="${WYCOL(e.bias)}"><b>${e.bias>0?"▲":"▼"} ${e.label}</b><br><span class="mut">${n2(e.price)} $</span></td><td>${n2(e.vr)}×<br><span class="mut">barra ${n2(e.sr)}×</span></td></tr>`).join("")+`</table>`:`<div class="mut">Nessun evento Wyckoff nelle ultime 60 sedute.</div>`)+`</div>`;
+  h+=`<div class="card"><b>Come leggere gli eventi</b><div class="mut">
+   <b>Climax di vendita</b>: forte calo con volume enorme che chiude lontano dai minimi; spesso è la fine di una discesa (gli operatori forti comprano l'offerta). <b>Climax di acquisto</b>: l'opposto in cima a un rialzo.<br>
+   <b>Assorbimento</b>: molto volume ma barra stretta: qualcuno assorbe l'altra parte senza far muovere il prezzo. Dopo un calo è un segno di forza, dopo un rialzo di debolezza.<br>
+   <b>Spring</b>: il prezzo rompe per un attimo il minimo recente e rientra: "pulizia" degli stop prima del rialzo. <b>Upthrust</b>: lo stesso in alto, prima del calo.<br>
+   <b>Segno di forza/debolezza</b>: rottura dell'intervallo con barra ampia, volume alto e chiusura decisa.<br>
+   <b>Assenza di offerta/domanda</b>: barra stretta con volume basso nella direzione del movimento: manca la partecipazione.<br>
+   <b>Flusso A/D</b>: somma del volume pesato per dove chiude la seduta nel suo intervallo. Se il prezzo scende ma il flusso sale, c'è una possibile accumulazione nascosta; se il prezzo sale ma il flusso scende, possibile distribuzione.</div></div>
+   <div class="card"><b>Limiti, onestamente</b><div class="mut">• Nessun dato pubblico dice chi compra o vende: questa è un'inferenza dal comportamento di prezzo e volume, che può sbagliare, soprattutto su titoli molto seguiti dagli algoritmi.<br>• Usa barre giornaliere complete: la seduta in corso è esclusa. I dati Alpaca hanno un ritardo di 15 minuti.<br>• Gli eventi vanno letti insieme (fase, flusso, forza relativa), mai uno solo. Una "confidenza alta" significa solo che più segnali concordano, non che ci sarà il movimento.<br>• Non è consulenza finanziaria.</div></div>`;
+  $("wy_out").innerHTML=h}
+async function wyRun(){
+  const b=$("wy_go"),sym=$("wy_sym").value.trim().toUpperCase();$("wy_err").textContent="";
+  if(!sym){$("wy_err").textContent="Scrivi un titolo (es. NVDA).";return}
+  b.disabled=true;b.textContent="Calcolo…";
+  try{const r=await fetch("/api/wyckoff?symbol="+encodeURIComponent(sym),{headers:hdrs()}),j=await r.json();
+    if(!j.ok)throw new Error(j.error||"errore");window.__wy[sym]={ok:true,j,at:Date.now()};wyShow(j)}
+  catch(e){$("wy_err").textContent=(e.message||"errore")+" — servono le chiavi Alpaca su Render."}
+  b.disabled=false;b.textContent="Analizza i flussi"}
+function wyCard(r){
+  if(!META.ext||r.symbol.startsWith("_"))return "";
+  const X=window.__wy[r.symbol];
+  let b=`<div class="card"><b>Flussi (stile Wyckoff)</b>`;
+  if(!X)b+=`<div class="mut">Sto leggendo volumi e barre giornaliere…</div>`;
+  else if(!X.ok)b+=`<div class="mut">${X.error||"non disponibile"}</div>`;
+  else{const j=X.j,c=j.bias=="rialzista"?"ok":j.bias=="ribassista"?"bad":"mut";
+    b+=` <span class="${c}"><b>${j.bias}</b></span><div class="big" style="margin:4px 0">${j.phase}</div>
+     <div class="mut">Confidenza ${j.confidence}. ${j.reasons[0]||""}</div><button id="wy_open" class="sec" style="margin-top:6px">Dettagli e grafico</button>`}
+  return b+`</div>`}
+async function wyAuto(sym){
+  if(!META.ext||sym.startsWith("_"))return;const c=window.__wy[sym];if(c&&c.at&&Date.now()-c.at<300000)return;
+  try{const r=await fetch("/api/wyckoff?symbol="+encodeURIComponent(sym),{headers:hdrs()}),j=await r.json();
+    window.__wy[sym]=j.ok?{ok:true,j,at:Date.now()}:{ok:false,error:j.error,at:Date.now()}}
+  catch(e){window.__wy[sym]={ok:false,error:"server non raggiungibile",at:Date.now()}}
+  if(LAST&&LAST.symbol===sym)show(LAST)}
+
+/* contesto di volatilità: skew 25Δ, ali 10Δ, IV contro volatilità realizzata, frequenza dei movimenti oltre ±σ; percentili sullo storico salvato qui */
+window.__vc=window.__vc||{};
+const VHKEEP=120,VHSYMS=25;
+function vhStore(){return ls("ol_vh",{})}
+function vhSave(r){
+  const v=r.volctx;if(!v||v.atm_iv==null)return;
+  const all=vhStore(),s=all[r.symbol]||{};s[r.trade_date||r.asof]=[v.atm_iv,v.skew25,v.wing_put];
+  const ds=Object.keys(s).sort();while(ds.length>VHKEEP)delete s[ds.shift()];
+  delete all[r.symbol];all[r.symbol]=s;const ks=Object.keys(all);while(ks.length>VHSYMS)delete all[ks.shift()];
+  try{localStorage.setItem("ol_vh",JSON.stringify(all))}catch(e){}}
+function vhPct(r,i,val){
+  if(val==null)return null;const s=vhStore()[r.symbol]||{},cur=r.trade_date||r.asof;
+  const a=Object.keys(s).filter(d=>d<cur).map(d=>s[d][i]).filter(x=>x!=null);
+  if(a.length<10)return {n:a.length};return {n:a.length,p:Math.round(100*a.filter(x=>x<=val).length/a.length)}}
+async function vcAuto(r){
+  const sym=r.symbol;if(!META.ext||sym.startsWith("_"))return;const c=window.__vc[sym];if(c&&c.at&&Date.now()-c.at<300000)return;
+  const iv=r.volctx&&r.volctx.iv_front;
+  try{const x=await fetch("/api/volctx?symbol="+encodeURIComponent(sym)+(iv?"&iv="+iv:""),{headers:hdrs()}),j=await x.json();
+    window.__vc[sym]=j.ok?{ok:true,j,at:Date.now()}:{ok:false,error:j.error,at:Date.now()}}
+  catch(e){window.__vc[sym]={ok:false,error:"server non raggiungibile",at:Date.now()}}
+  if(LAST&&LAST.symbol===sym)show(LAST)}
+function vcCard(r){
+  const v=r.volctx;if(!v)return "";
+  const pc=(i,val)=>{const q=vhPct(r,i,val);return !q?"":q.p==null?` <span class="mut">(storico in costruzione: ${q.n}/10 giorni)</span>`:` <span class="mut">(più alto del ${q.p}% dei ${q.n} giorni salvati)</span>`};
+  const sg=x=>x==null?"n/d":(x>0?"+":"")+x.toFixed(1);
+  let b=`<div class="card"><b>Contesto di volatilità</b><div class="mut">Scadenza del ${v.exp.slice(5)} (${v.dte} gg), IV in %. Contesto statistico, non un segnale.</div>
+   <div class="row"><span>IV al denaro</span><b>${n2(v.atm_iv)}%</b></div>${pc(0,v.atm_iv)?`<div class="mut" style="margin-top:-4px">${pc(0,v.atm_iv)}</div>`:""}
+   <div class="row"><span>Skew 25Δ (put − call)</span><b>${sg(v.skew25)} pt</b></div>${v.skew25!=null?`<div class="mut" style="margin-top:-4px">${pc(1,v.skew25)}</div>`:""}
+   <div class="row"><span>Ala put 10Δ rispetto all'ATM</span><b>${sg(v.wing_put)} pt</b></div>${v.wing_put!=null?`<div class="mut" style="margin-top:-4px">${pc(2,v.wing_put)}</div>`:""}
+   <div class="row"><span>Ala call 10Δ rispetto all'ATM</span><b>${sg(v.wing_call)} pt</b></div>
+   <div class="row"><span>IV vicina meno IV a ~30 gg</span><b>${sg(v.term)} pt</b></div>
+   <div class="mut">${v.term!=null&&v.term>3?"IV vicina più alta di quella a 30 giorni (backwardation): il mercato teme qualcosa a breve. ":v.term!=null&&v.term<-3?"IV vicina più bassa di quella a 30 giorni: situazione tranquilla a breve. ":""}${v.skew25!=null&&v.skew25>8?"Skew alto: le put sono molto più care delle call, cioè il mercato paga molto la protezione dai ribassi.":v.skew25!=null&&v.skew25<2?"Skew basso: poca paura dei ribassi.":""}</div>`;
+  const X=window.__vc[r.symbol];
+  if(!X)b+=`<div class="mut" style="margin-top:6px">Sto leggendo la volatilità realizzata…</div>`;
+  else if(!X.ok)b+=`<div class="mut" style="margin-top:6px">Volatilità realizzata non disponibile: ${X.error||"errore"}</div>`;
+  else{const j=X.j,t=j.touch;
+    b+=`<div style="margin-top:8px"><b>IV contro movimenti reali</b></div>
+     <div class="row"><span>Volatilità realizzata 10 / 20 / 60 gg</span><b>${j.rv10==null?"n/d":n0(j.rv10)} / ${j.rv20==null?"n/d":n0(j.rv20)} / ${j.rv60==null?"n/d":n0(j.rv60)}%</b></div>
+     <div class="row"><span>Realizzata a 20 gg: percentile sull'anno</span><b>${j.rv20_pct==null?"n/d":j.rv20_pct+"°"}</b></div>
+     ${j.vrp==null?"":`<div class="row"><span>Premio IV − realizzata (20 gg)</span><b class="${j.vrp>=0?"ok":"bad"}">${sg(j.vrp)} pt (×${j.ratio})</b></div>`}
+     ${t?`<div class="row"><span>Chiusure oltre ±1σ (σ giorno ${t.sd_pct}%)</span><b>${t.f1}% <span class="mut">(atteso 32%, ${t.n1}/${t.n})</span></b></div>
+     <div class="row"><span>Chiusure oltre ±2σ</span><b>${t.f2}% <span class="mut">(atteso 4,6%, ${t.n2}/${t.n})</span></b></div>`:""}
+     ${(j.reads||[]).map(w=>`<div class="mut">• ${w}</div>`).join("")}`}
+  return b+`<div class="mut" style="margin-top:6px">Come leggerlo: un vantaggio statistico vale in media su molte operazioni, non sulla singola; vendere volatilità incassa spesso poco e perde raramente molto, e le perdite stanno proprio nelle code. Le percentuali oltre ±1σ/±2σ applicano la IV di oggi ai movimenti passati (la IV storica non è disponibile), quindi sono indicative; con pochi eventi oltre ±2σ sono poco affidabili. I percentili di IV e skew si costruiscono col tempo dai tuoi snapshot salvati in questo browser. Non è un consiglio finanziario.</div></div>`}
+
+/* normalità dei rendimenti giornalieri: istogramma contro la campana, chi-quadro, asimmetria, curtosi, avvisi */
+function nrChart(j){
+  const H=j.hist,W=640,Ht=250,P=34,T=16,B=40,n=H.length,bw=(W-P-8)/n,mx=Math.max(...H.map(x=>Math.max(x.obs,x.exp)),1)*1.18;
+  const x=i=>P+i*bw,y=v=>T+(1-v/mx)*(Ht-T-B);let g="";
+  for(let t=0;t<=3;t++){const v=mx*t/3;g+=`<line x1="${P}" x2="${W-8}" y1="${y(v)}" y2="${y(v)}" stroke="${css('--line')}" stroke-width="1"/><text x="2" y="${y(v)+4}" fill="${css('--mut')}" font-size="10.5">${Math.round(v)}</text>`}
+  H.forEach((b,i)=>{const dn=b.hi<=-2,up=b.lo>=2,c=css(dn?'--bad':up?'--ok':'--mut'),op=dn||up?0.9:0.45;
+    g+=`<rect x="${x(i)+1.5}" y="${y(b.obs)}" width="${bw-3}" height="${Math.max(0,y(0)-y(b.obs))}" rx="2" fill="${c}" opacity="${op}"/>`;
+    if(b.obs>0&&(dn||up))g+=`<text x="${x(i)+bw/2}" y="${y(b.obs)-3}" fill="${c}" font-size="10.5" font-weight="700" text-anchor="middle">${b.obs}</text>`});
+  const pts=H.map((b,i)=>`${(x(i)+bw/2).toFixed(1)},${y(b.exp).toFixed(1)}`).join(" ");
+  g+=`<polyline points="${pts}" fill="none" stroke="${css('--ink')}" stroke-width="2" stroke-dasharray="5 4"/>`;
+  [-4,-3,-2,-1,0,1,2,3,4].forEach(k=>{const xx=P+(k+4)*2*bw;g+=`<line x1="${xx}" x2="${xx}" y1="${y(0)}" y2="${y(0)+4}" stroke="${css('--mut')}"/><text x="${xx}" y="${Ht-22}" fill="${css('--mut')}" font-size="10.5" text-anchor="middle">${k>0?"+":""}${k}σ</text>`});
+  g+=`<text x="${W-10}" y="${T+10}" fill="${css('--ink')}" font-size="11" text-anchor="end">- - campana normale attesa</text>`;
+  g+=`<text x="${P+4}" y="${Ht-4}" fill="${css('--bad')}" font-size="11">code a sinistra: ribassi</text><text x="${W-10}" y="${Ht-4}" fill="${css('--ok')}" font-size="11" text-anchor="end">code a destra: rialzi</text>`;
+  return `<svg viewBox="0 0 ${W} ${Ht}">${g}</svg>`}
+function nrCard(r){
+  if(!META.ext||r.symbol.startsWith("_"))return "";
+  const X=window.__vc[r.symbol];
+  let b=`<div class="card"><b>Normalità dei rendimenti (χ²)</b>`;
+  if(!X)return b+`<div class="mut">Sto leggendo i rendimenti giornalieri…</div></div>`;
+  if(!X.ok)return b+`<div class="mut">Non disponibile: ${X.error||"errore"}</div></div>`;
+  const j=X.j.normality;if(!j)return b+`<div class="mut">Servono almeno 60 giorni di dati.</div></div>`;
+  const pf=p=>p<0.001?"&lt;0,001":"="+p.toFixed(3).replace(".",","),sg=v=>(v>0?"+":"")+v.toFixed(2),t=j.tails,s=j.shape,c=j.calib;
+  b+=`<div class="mut">Ultimi ${j.n} giorni di chiusura. Le barre sono i giorni reali, la linea tratteggiata quanti ne darebbe una distribuzione normale.</div>`;
+  b+=(j.alerts.length?j.alerts.map(a=>`<div class="${a.level}" style="margin:6px 0"><b>⚠ ${a.text}</b></div>`).join(""):`<div class="ok" style="margin:6px 0"><b>Nessun avviso: code e asimmetria non si discostano in modo chiaro dalla normale.</b></div>`);
+  b+=nrChart(j);
+  b+=`<div class="row"><span>Asimmetria (0 = simmetrica)</span><b class="${j.skew_z<=-2?"bad":j.skew_z>=2?"ok":""}">${sg(j.skew)} <span class="mut">(${j.skew_z>0?"+":""}${j.skew_z} errori std.)</span></b></div>
+   <div class="row"><span>Curtosi in eccesso (0 = normale)</span><b class="${j.kurt_z>=2?"warn":""}">${sg(j.kurt)} <span class="mut">(${j.kurt_z>0?"+":""}${j.kurt_z} errori std.)</span></b></div>
+   <div class="row"><span>Giorni oltre -2σ / +2σ</span><b><span class="bad">${t.dn2}</span> / <span class="ok">${t.up2}</span> <span class="mut">(attesi ${t.exp2} per lato)</span></b></div>
+   <div class="row"><span>Giorni oltre -3σ / +3σ</span><b><span class="bad">${t.dn3}</span> / <span class="ok">${t.up3}</span> <span class="mut">(attesi ${t.exp3})</span></b></div>
+   <div class="row"><span>χ² forma (${s.k} fasce, ${s.df} gdl)</span><b class="${s.p<0.05?"warn":""}">${s.chi2} <span class="mut">p${pf(s.p)}</span></b></div>`;
+  if(c)b+=`<div class="row"><span>χ² calibrazione IV ${n0(c.iv)}% (${c.df} gdl)</span><b class="${c.p<0.05?"warn":""}">${c.chi2} <span class="mut">p${pf(c.p)}</span></b></div>
+   <div class="row"><span>Realizzata / implicita (σ giorno ${c.sd_pct}%)</span><b>${n2(c.ratio_sd)}</b></div>`;
+  return b+`<div class="mut" style="margin-top:6px">Come leggerlo: <b>p basso</b> (sotto 0,05) significa che i dati si discostano dalla normale più di quanto farebbe il caso. <b>Forma</b> usa media e deviazione dei dati e dice se la distribuzione assomiglia a una campana; <b>calibrazione</b> usa la deviazione implicita di oggi e dice se la IV descrive bene i movimenti recenti. L'avviso sulle code richiede che curtosi e conteggio dei giorni estremi concordino; su dati normali simulati gli avvisi scattano per puro caso in circa il 4% dei casi. ${j.power_note} Riguarda il passato, non prevede il prossimo giorno; parte delle code pesanti nasce dal fatto che la volatilità cambia nel tempo. Contesto statistico, non un segnale né un consiglio finanziario.</div></div>`}
+
+/* giornata (intraday): VWAP, opening range, profilo, volume relativo + livelli opzioni */
+window.__id=window.__id||{};
+async function idFetch(r){
+  const sym=r.symbol,sd=r.intraday&&r.intraday.daily_sd;
+  window.__id[sym]={pending:true};
+  try{const x=await fetch("/api/intraday?symbol="+encodeURIComponent(sym)+(sd?"&sd="+sd:""),{headers:hdrs()}),j=await x.json();
+    window.__id[sym]=j.ok?{ok:true,j,at:Date.now()}:{ok:false,error:j.error,at:Date.now()}}
+  catch(e){window.__id[sym]={ok:false,error:"server non raggiungibile",at:Date.now()}}
+  if(LAST&&LAST.symbol===sym&&MODE=="intra")show(LAST)}
+function idLevels(r,j){
+  const I=r.intraday,row=(I.rows.find(x=>x.exp=="insieme")||I.rows[0])||{},sd=I.daily_sd,base=j.prev_close||r.spot,L=[];
+  const add=(n,v,k)=>{if(v!=null&&isFinite(v))L.push({n,v:+v,k})};
+  add("Call wall",row.call_wall,"o");add("Put wall",row.put_wall,"o");add("Zero gamma",row.zero_gamma,"o");
+  if(sd){add("+1σ giorno",base+sd,"o");add("−1σ giorno",base-sd,"o");add("+2σ giorno",base+2*sd,"o");add("−2σ giorno",base-2*sd,"o")}
+  add("VWAP",j.vwap,"t");add("POC (volume massimo)",j.poc,"t");add("Area di valore alta",j.vah,"t");add("Area di valore bassa",j.val,"t");
+  add("Opening range alto",j.or_high,"t");add("Opening range basso",j.or_low,"t");add("Chiusura precedente",j.prev_close,"t");add("Massimo pre-market",j.pm_high,"t");add("Minimo pre-market",j.pm_low,"t");
+  L.sort((a,b)=>b.v-a.v);
+  L.forEach(a=>{a.conf=L.some(b=>b!==a&&a.k!==b.k&&Math.abs(a.v/b.v-1)<0.0025)});
+  return L}
+function idChart(j,L,sd){
+  const s=j.series,W=640,H=260,P=44,R=8,n=s.length,xw=(W-P-R)/n,x=i=>P+(i+0.5)*xw;
+  const pad=sd?0.6*sd:(j.high-j.low)*0.3;
+  const lo=Math.min(j.low,...s.map(a=>a.vw))-pad*0.3,hi=Math.max(j.high,...s.map(a=>a.vw))+pad*0.3;
+  const vis=L.filter(a=>a.k=="o"&&a.v>=lo-pad&&a.v<=hi+pad);
+  const ymin=Math.min(lo,...vis.map(a=>a.v)),ymax=Math.max(hi,...vis.map(a=>a.v)),py=v=>10+(ymax-v)/((ymax-ymin)||1)*170;
+  const vmax=Math.max(...s.map(a=>a.v)),vy=v=>H-14-v/vmax*50;
+  let g="";
+  if(j.or_high&&j.or_low)g+=`<rect x="${P}" y="${py(j.or_high)}" width="${W-P-R}" height="${Math.max(1,py(j.or_low)-py(j.or_high))}" fill="${css('--warn')}" opacity=".12"/>`;
+  vis.forEach(a=>{const c=a.n.includes("Call")||a.n.includes("+")?css('--ok'):a.n.includes("Put")||a.n.includes("−")?css('--bad'):css('--warn');
+    g+=`<line x1="${P}" x2="${W-R}" y1="${py(a.v)}" y2="${py(a.v)}" stroke="${c}" stroke-width="1" stroke-dasharray="${a.n.includes("σ")?"2 3":"6 3"}"/><text x="${W-R}" y="${py(a.v)-2}" fill="${c}" font-size="10" text-anchor="end">${a.n} ${n2(a.v)}</text>`});
+  if(j.poc)g+=`<line x1="${P}" x2="${W-R}" y1="${py(j.poc)}" y2="${py(j.poc)}" stroke="${css('--mut')}" stroke-width="1"/><text x="${P+2}" y="${py(j.poc)-2}" fill="${css('--mut')}" font-size="10">POC ${n2(j.poc)}</text>`;
+  g+=`<path d="${s.map((a,i)=>(i?"L":"M")+x(i).toFixed(1)+" "+py(a.vw).toFixed(1)).join("")}" fill="none" stroke="${css('--warn')}" stroke-width="1.4" stroke-dasharray="4 3"/>`;
+  g+=`<path d="${s.map((a,i)=>(i?"L":"M")+x(i).toFixed(1)+" "+py(a.c).toFixed(1)).join("")}" fill="none" stroke="${css('--ink')}" stroke-width="1.8"/>`;
+  s.forEach((a,i)=>{g+=`<rect x="${x(i)-xw*0.4}" y="${vy(a.v)}" width="${xw*0.8}" height="${H-14-vy(a.v)}" fill="${css('--mut')}" opacity=".55"/>`});
+  g+=`<text x="2" y="${py(ymax)+10}" fill="${css('--mut')}" font-size="10">${n2(ymax)}</text><text x="2" y="${py(ymin)}" fill="${css('--mut')}" font-size="10">${n2(ymin)}</text>`;
+  [0,Math.floor(n/2),n-1].forEach(i=>{g+=`<text x="${x(i)}" y="${H}" fill="${css('--mut')}" font-size="10" text-anchor="middle">${s[i].hm}</text>`});
+  return `<svg viewBox="0 0 ${W} ${H+4}">${g}</svg><div class="mut">Linea nera = prezzo (barre da 5 minuti, ora di New York), tratteggio giallo = VWAP, fascia gialla = opening range (primi 30 minuti), righe colorate = livelli opzioni e bande ±σ, sotto i volumi.</div>`}
+function idCard(r){
+  if(!META.ext||r.symbol.startsWith("_"))return `<div class="card"><b>Giornata (intraday)</b><div class="mut">Per gli indici la lettura della giornata non è disponibile.</div></div>`;
+  const X=window.__id[r.symbol];
+  if(!X||(!X.pending&&!X.ok&&!X.error)){setTimeout(()=>idFetch(r),0);return `<div class="card"><b>Giornata (intraday)</b><div class="mut">Sto leggendo le barre da 5 minuti…</div></div>`}
+  if(X.pending)return `<div class="card"><b>Giornata (intraday)</b><div class="mut">Sto leggendo le barre da 5 minuti…</div></div>`;
+  if(!X.ok)return `<div class="card"><b>Giornata (intraday)</b><div class="mut">${X.error||"non disponibile"}</div><button id="id_re" class="sec">Riprova</button></div>`;
+  const j=X.j,I=r.intraday,sd=I.daily_sd,last=j.last,L=idLevels(r,j);
+  const pc=v=>(v>=0?"+":"")+n2(v)+"%",dist=v=>pc((v/last-1)*100);
+  const rd=[];
+  rd.push(`Prezzo <b>${n2(last)} $</b> ${j.vs_vwap_pct>=0?"sopra":"sotto"} il VWAP (${n2(j.vwap)} $) di ${n2(Math.abs(j.vs_vwap_pct))}%${j.sd.to_vwap_sd!=null?" (≈"+n2(Math.abs(j.sd.to_vwap_sd))+"σ giornaliere)":""}.`);
+  if(j.or_state)rd.push(`Opening range (${n2(j.or_low)}–${n2(j.or_high)}): prezzo ${j.or_state=="dentro"?"<b>dentro</b> l'intervallo":"<b>"+j.or_state+"</b> l'intervallo"}.`);
+  const dt={"direzionale":"la giornata è <b>direzionale</b> (il prezzo si è mosso in modo pulito, con pochi ritorni sul VWAP): per chi vende premio contro la direzione il rischio è maggiore.","di range":"la giornata è <b>di range</b> (molti ritorni sul VWAP, movimento poco efficiente): contesto più favorevole a chi vende premio, finché i livelli reggono.","mista":"la giornata è <b>mista</b>: nessuno schema netto.","troppo presto per classificare":"è troppo presto per classificare la giornata."}[j.day_type];
+  rd.push(`Tipo di giornata: ${dt} <span class="mut">(efficienza ${n2(j.efficiency)}, ${j.vwap_crosses} attraversamenti del VWAP)</span>`);
+  if(j.sd.move_sd!=null)rd.push(`Dalla chiusura di ieri (${n2(j.prev_close)} $) il prezzo si è mosso <b>${n2(Math.abs(j.sd.move_sd))}σ</b> giornaliere (${pc((last/j.prev_close-1)*100)}); il range di oggi vale ${n2(j.sd.range_sd)}σ.${Math.abs(j.sd.move_sd)>=1?" Movimento già ampio: la parte facile del range atteso è consumata.":""}`);
+  if(j.rvol!=null)rd.push(`Volume ${n2(j.rvol)}× quello medio dello stesso orario (ultime sedute): ${j.rvol>=1.5?"partecipazione alta":j.rvol<=0.7?"partecipazione bassa, i movimenti sono meno affidabili":"nella norma"}.`);
+  const zg=(I.rows.find(x=>x.exp=="insieme")||I.rows[0]||{}).zero_gamma;
+  if(zg!=null)rd.push(`Zero gamma a ${n2(zg)} $: il prezzo sta ${last>=zg?"<b>sopra</b>, contesto di gamma positivo (movimenti più smorzati)":"<b>sotto</b>, contesto di gamma negativo (movimenti più ampi)"}. <span class="mut">Stima con ipotesi forti.</span>`);
+  const up=L.filter(a=>a.k=="o"&&a.v>last).slice(-1)[0],dn=L.filter(a=>a.k=="o"&&a.v<last)[0];
+  if(up||dn)rd.push(`Livelli opzioni più vicini: ${up?up.n+" "+n2(up.v)+" $ ("+dist(up.v)+")":"nessuno sopra"}; ${dn?dn.n+" "+n2(dn.v)+" $ ("+dist(dn.v)+")":"nessuno sotto"}.`);
+  if(j.spikes.length)rd.push(`Barre con volume anomalo: ${j.spikes.map(s=>s.hm+" ("+n2(s.vr)+"×, "+s.dir+", "+n2(s.price)+" $)").join("; ")}.`);
+  let warn="";
+  if(Math.abs(last/r.spot-1)>0.015)warn=`<div class="warn" style="margin-top:6px">Il prezzo dell'analisi opzioni (${n2(r.spot)} $) è diverso di oltre l'1,5% da quello intraday (${n2(last)} $). Le bande ±σ qui sono centrate sulla chiusura precedente, mentre muri e zero gamma sono strike assoluti dell'ultima analisi.</div>`;
+  const near=a=>Math.abs(a.v/last-1)<0.004;
+  let h=`<div class="card"><b>Giornata (intraday)</b> <span class="mut">${j.symbol} · seduta del ${j.date} · ultima barra ${j.last_bar} ET · dati ritardati di 15 minuti</span>
+   ${rd.map(x=>`<div style="margin-top:6px">• ${x}</div>`).join("")}${warn}
+   <div class="mut" style="margin-top:8px">Sono letture di contesto, non segnali di acquisto o vendita.</div></div>
+   <div class="card"><b>Grafico della giornata</b>${idChart(j,L,sd)}</div>
+   <div class="card"><b>Livelli a confronto</b><table><tr><th>Livello</th><th>Prezzo</th><th>Distanza</th></tr>`
+   +L.map(a=>`<tr style="${near(a)?"background:color-mix(in srgb,#4ea8ff 14%,transparent)":""}"><td class="${a.k=="o"?(a.n.includes("Call")||a.n.includes("+")?"ok":a.n.includes("Put")||a.n.includes("−")?"bad":""):"mut"}"><b>${a.n}</b>${a.conf?' <span title="confluenza">●</span>':""}</td><td>${n2(a.v)}</td><td>${dist(a.v)}</td></tr>`).join("")
+   +`</table><div class="mut">Colori: livelli delle opzioni (muri, zero gamma, bande ±σ attorno alla chiusura di ieri) in verde/rosso, livelli tecnici del giorno in grigio. ● = confluenza: un livello opzioni e uno tecnico a meno dello 0,25% di distanza. Riga azzurra = livello a meno dello 0,4% dal prezzo.</div></div>`;
+  return h}
+function tab(i){[1,2,3,4,5].forEach(k=>{$("p"+k).style.display=i==k?"":"none";$("t"+k).className=i==k?"on":""});if(i==3&&!window.__rot)rotGo();if(i==4)stFill();if(i==5){const s=$("wy_sym");if(!s.value)s.value=(LAST&&LAST.symbol)||$("sym").value.trim().toUpperCase()}}
+$("t1").onclick=()=>tab(1);$("t2").onclick=()=>tab(2);$("t3").onclick=()=>tab(3);$("t4").onclick=()=>tab(4);$("t5").onclick=()=>tab(5);$("wy_go").onclick=()=>wyRun();$("rotgo").onclick=()=>rotGo();
+
+/* stress test e ribilanciamento */
+const sg=v=>(v>=0?"+":"−")+n0(Math.abs(v))+" $";
+function stFill(){const s=$("st_sym");if(!s.value)s.value=(LAST&&LAST.symbol)||$("sym").value.trim().toUpperCase()}
+[["st_shock","st_shv",v=>v+"%"],["st_ij","st_ijv",v=>"+"+v],["st_re","st_rv",v=>v+"%"]].forEach(([a,b,f])=>{$(a).oninput=()=>{$(b).textContent=f($(a).value)}});
+function stChart(c,shock){
+  const W=640,H=240,P=52,T=14,B=30,all=c.flatMap(x=>[x.unhedged,x.hedged,0]),lo=Math.min(...all),hi=Math.max(...all);
+  const x=s=>P+(-s/0.4)*(W-P-10),y=v=>T+(hi-v)/((hi-lo)||1)*(H-T-B);
+  const path=k=>c.map((p,i)=>(i?"L":"M")+x(p.shock).toFixed(1)+" "+y(p[k]).toFixed(1)).join("");
+  let g=`<line x1="${P}" x2="${W-10}" y1="${y(0)}" y2="${y(0)}" stroke="${css('--mut')}" stroke-dasharray="3 3"/>`;
+  g+=`<text x="2" y="${T+8}" fill="${css('--mut')}" font-size="11">${n0(hi)}</text><text x="2" y="${H-B}" fill="${css('--mut')}" font-size="11">${n0(lo)}</text>`;
+  for(let i=0;i<=4;i++){const s=-0.1*i;g+=`<text x="${x(s)}" y="${H-10}" fill="${css('--mut')}" font-size="11" text-anchor="middle">${(s*100).toFixed(0)}%</text>`}
+  if(shock>=-0.4)g+=`<line x1="${x(shock)}" x2="${x(shock)}" y1="${T}" y2="${H-B}" stroke="${css('--warn')}" stroke-dasharray="4 3"/>`;
+  g+=`<path d="${path("unhedged")}" fill="none" stroke="${css('--bad')}" stroke-width="2"/><path d="${path("hedged")}" fill="none" stroke="${css('--ok')}" stroke-width="2"/>`;
+  return `<svg viewBox="0 0 ${W} ${H}">${g}</svg><div class="mut"><span class="bad">■ non coperto</span> · <span class="ok">■ con copertura</span> · linea gialla = shock scelto. Asse verticale: P&amp;L in $.</div>`}
+function stShow(j){
+  const [a,b,c]=j.steps,I=j.inputs;
+  const cls=v=>v>=0?"ok":"bad";
+  const P=j.position,X=j.context||{};let pre="";
+  if(X.symbol)pre+=`<div class="card"><b>${X.symbol}</b> <span class="mut">dati usati</span>
+   <div class="row"><span>Prezzo attuale</span><b>${n2(a.spot)} $</b></div><div class="mut">${X.spot_source||"inserito a mano"}</div>
+   <div class="row"><span>IV usata</span><b>${n2(I.iv*100)}%</b></div><div class="mut">${X.iv_source||"inserita a mano"} · opzioni a ${I.dte} giorni</div>
+   <div class="row"><span>Azioni</span><b>${n2(a.shares)}</b></div></div>`;
+  if(P)pre+=`<div class="card"><b>La tua posizione</b> <span class="mut">(carico ${n2(P.cost_basis)} $, ${X.cost_source||""})</span>
+   <div class="row"><span>Investito</span><b>${n0(P.invested)} $</b></div>
+   <div class="row"><span>Valore oggi</span><b class="${cls(P.pnl_now)}">${n0(P.value_now)} $ (${sg(P.pnl_now)}, ${n2(P.pnl_now_pct)}%)</b></div>
+   <div class="row"><span>Dopo lo shock, non coperto</span><b class="${cls(P.pnl_unhedged_after)}">${sg(P.pnl_unhedged_after)} (${n2(P.pnl_unhedged_after_pct)}%)</b></div>
+   <div class="row"><span>Dopo lo shock, con copertura</span><b class="${cls(P.pnl_hedged_after)}">${sg(P.pnl_hedged_after)} (${n2(P.pnl_hedged_after_pct)}%)</b></div>
+   <div class="row"><span>Prezzo per tornare al capitale investito</span><b>${n2(P.recovery_price_cost)} $</b></div><div class="mut">Senza copertura servirebbe tornare a ${n2(P.cost_basis)} $.</div>
+   <div class="row"><span>Costo medio reale dopo il ribilanciamento</span><b>${n2(P.avg_cost_after)} $</b></div></div>`;
+  if(j.warnings&&j.warnings.length)pre+=`<div class="card"><b class="warn">Attenzione</b>${j.warnings.map(x=>`<div class="mut">• ${x}</div>`).join("")}</div>`;
+  const L=j.leverage;
+  if(L){const lv=s=>s>=0?"già oltre questo livello":"se il prezzo scende sotto "+n2(a.spot*(1+s))+" $ ("+n2(s*100)+"%)";
+   pre+=`<div class="card"><b>Leva 1:${n0(L.leverage)}</b> <span class="mut">(margine impegnato ${n0(L.margin)} $)</span>
+   <div class="row"><span>Oggi, sul margine</span><b class="${cls(L.equity_now_pct)}">${n2(L.equity_now_pct)}%</b></div>
+   <div class="row"><span>Dopo lo shock, non coperto</span><b class="${cls(L.equity_unhedged_after_pct)}">${n2(L.equity_unhedged_after_pct)}% sul margine</b></div>
+   <div class="row"><span>Dopo lo shock, con copertura</span><b class="${cls(L.equity_hedged_after_pct)}">${n2(L.equity_hedged_after_pct)}% sul margine</b></div>
+   <div class="row"><span>Chiusura forzata stimata (margine al 50%)</span><b class="warn">${lv(L.stopout_shock)}</b></div>
+   <div class="row"><span>Margine azzerato</span><b class="bad">${lv(L.wipeout_shock)}</b></div>
+   ${L.wiped_out_unhedged?'<div class="bad">Con questo shock, senza copertura, il margine è azzerato.</div>':L.stopout_unhedged?'<div class="warn">Con questo shock, senza copertura, il broker chiuderebbe di norma la posizione.</div>':""}
+   <div class="mut">La leva non cambia i dollari persi: cambia il capitale impegnato, quindi la percentuale sul margine. La soglia di chiusura forzata cambia da broker a broker: controlla la tua.</div></div>`}
+  let h=pre+`<div class="card"><b>1 · Stato iniziale</b>
+   <div class="row"><span>Prezzo</span><b>${n2(a.spot)} $</b></div><div class="row"><span>Azioni</span><b>${n0(a.shares)}</b></div>
+   <div class="row"><span>Valore</span><b>${n0(a.asset_value)} $</b></div>
+   ${j.legs.length?`<div class="row"><span>Struttura (${I.contracts} contratti)</span><b>${j.legs.map(l=>l.side+" "+l.qty+"× put "+n2(l.k)).join("<br>")}</b></div><div class="row"><span>Premio netto pagato</span><b>${sg(-a.hedge_cost)}</b></div>`:I.hedge=="delta"?`<div class="mut">Vendita simulata del 50% delle azioni.</div>`:`<div class="mut">Nessuna copertura.</div>`}</div>`;
+  h+=`<div class="card"><b>2 · Shock e coperture</b> <span class="mut">(prezzo ${n2(a.spot)} → ${n2(b.spot)} $)</span>
+   <div class="row"><span>Perdita sulle azioni</span><b class="bad">${sg(b.asset_pnl)}</b></div>
+   <div class="row"><span>Risultato della copertura</span><b class="${cls(b.hedge_pnl)}">${sg(b.hedge_pnl)}</b></div>
+   <div class="row"><span>Netto con copertura</span><b class="${cls(b.net_pnl)}">${sg(b.net_pnl)} (${n2(b.net_pct)}%)</b></div>
+   <div class="row"><span>Non coperto</span><b class="bad">${sg(b.asset_pnl)} (${n2(b.unhedged_pct)}%)</b></div></div>`;
+  h+=`<div class="card"><b>3 · Chiusura e riallocazione</b>
+   <div class="row"><span>Guadagno reinvestito in azioni</span><b>${n0(c.cash_reinvested)} $</b></div>
+   <div class="row"><span>Nuove azioni</span><b>${n2(c.new_shares)} (${c.shares_added_pct>=0?"+":""}${n2(c.shares_added_pct)}%)</b></div>
+   ${P?"":`<div class="row"><span>Costo medio</span><b>${n2(c.avg_cost)} $</b></div>`}
+   <div class="row"><span>Liquidità residua</span><b class="${cls(c.cash_left)}">${sg(c.cash_left)}</b></div>
+   <div class="row"><span>Prezzo per tornare al valore di oggi</span><b>${n2(c.recovery_price)} $</b></div>
+   <div class="mut">Senza copertura servirebbe tornare a ${n2(c.recovery_price_unhedged)} $. Il prezzo di recupero più basso è il vantaggio del ribilanciamento.</div></div>`;
+  h+=`<div class="card"><b>P&amp;L al variare dello shock</b>${stChart(j.curve,I.shock)}`;
+  if(I.hedge!="none"&&I.hedge!="delta"){
+    h+=`<div class="mut" style="margin-top:6px">Pareggio della copertura (guadagna più di quanto è costata): ${j.breakeven_shock==null?"non nel range testato":"intorno a "+n2(j.breakeven_shock*100)+"%"}. Punto peggiore: ${sg(j.worst_hedge_pnl)} con shock ${n2(j.worst_hedge_shock*100)}%.</div>`}
+  h+=`</div><div class="card"><b>Limiti del modello</b>${j.notes.map(x=>`<div class="mut">• ${x}</div>`).join("")}<div class="mut">• I prezzi delle opzioni sono teorici (Black-Scholes), non le quotazioni della catena, e i dati di mercato sono ritardati: nulla qui è eseguibile così com'è. Strumento educativo, non consulenza finanziaria.</div></div>`;
+  $("st_out").innerHTML=h}
+async function stRun(){
+  const b=$("st_go"),v=id=>$(id).value.replace(",",".").trim();
+  b.disabled=true;b.textContent="Calcolo…";$("st_err").textContent="";
+  const call=async p=>{const r=await fetch("/api/stress?"+p,{headers:hdrs()}),j=await r.json();if(!r.ok)throw new Error(j.error||"errore");return j};
+  try{
+    const sym=v("st_sym").toUpperCase();
+    if(!sym&&!(v("st_spot")&&v("st_iv")))throw new Error("Scrivi il titolo (es. NVDA).");
+    const p=new URLSearchParams({shock:String($("st_shock").value/100),iv_jump:String($("st_ij").value/100),reinvest:String($("st_re").value/100),
+      hedge:$("st_h").value,crash_days:v("st_cd"),slip:String((parseFloat(v("st_sl"))||0)/100),skew:String((parseFloat(v("st_sk"))||0)/100)});
+    if(sym)p.set("symbol",sym);
+    if(v("st_sh"))p.set("shares",v("st_sh"));if(v("st_usd"))p.set("usd",v("st_usd"));if(v("st_cost"))p.set("cost",v("st_cost"));
+    if($("st_date").value)p.set("date",$("st_date").value);if(v("st_nc"))p.set("contracts",v("st_nc"));if(v("st_lv"))p.set("leverage",v("st_lv"));
+    if(v("st_spot"))p.set("spot",v("st_spot"));if(v("st_iv"))p.set("iv",String(parseFloat(v("st_iv"))/100));if(v("st_dte"))p.set("dte",v("st_dte"));
+    let j;
+    try{j=await call(p)}
+    catch(e){
+      if(sym&&!p.get("spot")&&/CBOE|403|connessione/i.test(e.message)){          // ripiego: catena scaricata dal telefono
+        const r=await api(sym),ex=(r.expiries||[]).find(x=>x.atm_iv&&x.dte>=20)||(r.expiries||[]).find(x=>x.atm_iv);
+        if(!ex)throw e;
+        p.set("spot",r.spot);p.set("iv",String(ex.atm_iv/100));if(!p.get("dte"))p.set("dte",Math.max(7,ex.dte));
+        j=await call(p);j.context=Object.assign({symbol:sym,spot_source:"prezzo CBOE scaricato dal telefono",iv_source:"IV al denaro CBOE della scadenza "+ex.exp},j.context||{})}
+      else throw e}
+    stShow(j)}
+  catch(e){$("st_err").textContent=e.message}
+  b.disabled=false;b.textContent="Simula"}
+$("st_go").onclick=stRun;
+
+async function init(){
+  try{META=await (await fetch("/api/meta")).json()}catch(e){$("err").textContent="Server non raggiungibile (se è fermo, aspetta un minuto e ricarica)."}
+  $("list").value=ls("ol_list",null)||(META.list||[]).join(", ");
+  if(META.needs_password){$("pwbox").style.display="block";$("pw").value=ls("ol_pw","")}
+  drawFavs();
+  if("serviceWorker" in navigator)navigator.serviceWorker.register("/sw.js").catch(()=>{});
+}
+init();
+</script>
+</body>
+</html>
