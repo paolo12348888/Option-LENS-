@@ -15,12 +15,13 @@
 body{margin:auto;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif;padding:16px;max-width:760px}
 h1{font-size:22px;margin:4px 0 2px;display:flex;justify-content:space-between;align-items:center}
 h1 small{font-size:12px;color:var(--mut);font-weight:400} .mut{color:var(--mut);font-size:13px}
-.card{background:var(--card);border-radius:12px;padding:14px;margin:10px 0}
+html{overflow-x:hidden;-webkit-text-size-adjust:100%;text-size-adjust:100%} .card{background:var(--card);border-radius:12px;padding:14px;margin:10px 0;overflow-x:auto;min-width:0}
+@media(max-width:420px){body{padding:12px} table{font-size:12px} td,th{padding:6px 3px} .card{padding:12px}}
 label{display:block;color:var(--mut);font-size:12px;margin:10px 0 4px}
 input,textarea,select{width:100%;background:var(--field);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:11px;font-size:16px;font-family:inherit}
 button{width:100%;background:var(--ok);color:var(--onok);border:0;border-radius:10px;padding:13px;font-size:16px;font-weight:700;margin-top:12px}
 button.sec{background:var(--field);color:var(--ink);font-weight:600}
-button:disabled{opacity:.5} .tabs{display:flex;gap:8px;margin:12px 0} .tabs button{margin:0;background:var(--field);color:var(--ink)} .tabs button.on{background:var(--ok);color:var(--onok)}
+button:disabled{opacity:.5} .tabs{display:flex;gap:8px;margin:12px 0;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch} .tabs::-webkit-scrollbar{display:none} .tabs button{margin:0;width:auto;flex:1 0 auto;white-space:nowrap;background:var(--field);color:var(--ink)} .tabs button.on{background:var(--ok);color:var(--onok)}
 .row{display:flex;justify-content:space-between;padding:4px 0;gap:10px} .row b{text-align:right}
 .ok{color:var(--ok)} .bad{color:var(--bad)} .warn{color:var(--warn)}
 table{width:100%;border-collapse:collapse;font-size:13px} td,th{padding:6px 4px;text-align:right;border-bottom:1px solid var(--line)} th{color:var(--mut);font-weight:600} td:first-child,th:first-child{text-align:left}
@@ -99,7 +100,7 @@ svg{width:100%;height:auto;display:block} .age{font-size:12px}
 <script>
 const $=id=>document.getElementById(id);
 const n0=x=>x==null?"n/d":Number(x).toLocaleString("it-IT",{maximumFractionDigits:0});
-const n2=x=>x==null?"n/d":Number(x).toLocaleString("it-IT",{minimumFractionDigits:2,maximumFractionDigits:2});
+const n2=x=>x==null?"n/d":Number(x).toLocaleString("it-IT",Math.abs(x)>=20000?{maximumFractionDigits:0}:{minimumFractionDigits:2,maximumFractionDigits:2});   // prezzi molto alti (BTC): niente decimali, così le tabelle stanno nello schermo
 const money=x=>{x=Math.abs(x);return x>=1e9?n2(x/1e9)+" mld $":x>=1e6?n2(x/1e6)+" mln $":n0(x/1e3)+" mila $"};
 const css=v=>getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 let META={list:[]}, LAST=null;
