@@ -1,4 +1,5 @@
 """OptionsLens: lettura delle opzioni di un titolo e scanner sulla tua lista. Solo libreria standard Python."""
+import math
 import json, os, re, time, threading, urllib.request, urllib.error, urllib.parse, random, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import opt
@@ -37,7 +38,84 @@ def demo_doc(sym):
     return {"timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "data": {"current_price": spot, "options": o}}
 
 
+# ---------- Opzioni cripto (BTC, ETH) da Deribit: API pubblica, senza chiavi ----------
+CRYPTO_ALIAS = {"BTC": "BTC", "XBT": "BTC", "BTCUSD": "BTC", "BTC-USD": "BTC", "BITCOIN": "BTC",
+                "ETH": "ETH", "ETHUSD": "ETH", "ETH-USD": "ETH", "ETHEREUM": "ETH"}
+
+
+def crypto_sym(sym):
+    """'BTC', 'bitcoin', 'ETH-USD'... -> 'BTC' o 'ETH'; per qualsiasi altro simbolo None (si usa la CBOE)."""
+    return CRYPTO_ALIAS.get((sym or "").strip().upper())
+
+
+def _no_crypto(sym):
+    if crypto_sym(sym):
+        raise ValueError("Per le cripto questa funzione non c'è: il mercato è aperto 24 ore su 24, quindi apertura, pre-market e VWAP di giornata non hanno senso.")
+
+
+DERIBIT_API = "https://www.deribit.com/api/v2/public/"
+
+
+def deribit_get(method, params):
+    url = DERIBIT_API + method + "?" + urllib.parse.urlencode(params)
+    last = "errore sconosciuto"
+    for _ in range(2):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
+            j = json.loads(urllib.request.urlopen(req, timeout=25).read().decode("utf-8"))
+            if "result" not in j:
+                raise ValueError("risposta senza risultato")
+            return j["result"]
+        except urllib.error.HTTPError as e:
+            last = "Deribit ha risposto %d" % e.code
+        except Exception as e:
+            last = "connessione a Deribit non riuscita (%s)" % type(e).__name__
+        time.sleep(1.2)
+    raise ValueError("Dati Deribit non disponibili ora: %s." % last)
+
+
+def demo_deribit_doc(cur):
+    rnd = random.Random(sum(map(ord, cur))); spot = 97000.0 if cur == "BTC" else 3600.0; step = 1000 if cur == "BTC" else 50
+    now = datetime.datetime.now(datetime.timezone.utc); book = []
+    for dte in (1, 3, 8, 15, 31, 60):
+        e = (now + datetime.timedelta(days=dte)).date(); tag = "%d%s%s" % (e.day, e.strftime("%b").upper(), e.strftime("%y"))
+        for i in range(-12, 13):
+            k = round(spot * (1 + i * 0.04) / step) * step
+            for t in "CP":
+                iv = 52 + abs(i) * 1.6 + (3 if (t == "P" and i < 0) else 0)
+                mark = max(0.0005, spot * 0.04 * math.sqrt(dte / 30.0) * max(0.1, 1 - abs(i) / 14)) / spot
+                book.append({"instrument_name": "%s-%s-%d-%s" % (cur, tag, k, t), "mark_iv": iv, "mark_price": mark, "bid_price": mark * .97, "ask_price": mark * 1.03,
+                             "open_interest": round(rnd.random() * (300 if cur == "BTC" else 4000), 1), "volume": round(rnd.random() * (40 if cur == "BTC" else 500), 1),
+                             "underlying_price": spot * (1 + 0.0002 * dte)})
+    return {"timestamp": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "deribit": {"book": book, "index": spot}}
+
+
+def deribit_doc(cur):
+    if DEMO:
+        return demo_deribit_doc(cur)
+    book = deribit_get("get_book_summary_by_currency", {"currency": cur, "kind": "option"})
+    idx = deribit_get("get_index_price", {"index_name": cur.lower() + "_usd"})
+    if not book:
+        raise ValueError("%s: Deribit non ha restituito contratti." % cur)
+    return {"timestamp": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "deribit": {"book": book, "index": idx.get("index_price") if isinstance(idx, dict) else idx}}
+
+
+def crypto_bars(cur, days=300):
+    """Barre giornaliere del perpetual BTC/ETH (Deribit, senza chiavi). La barra di oggi, ancora in corso, è esclusa."""
+    end = int(time.time() * 1000)
+    r = deribit_get("get_tradingview_chart_data", {"instrument_name": cur + "-PERPETUAL", "start_timestamp": end - days * 86400000, "end_timestamp": end, "resolution": "1D"})
+    bars = [{"t": datetime.datetime.fromtimestamp(t / 1000, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "c": c}
+            for t, c in zip(r.get("ticks") or [], r.get("close") or []) if c]
+    today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+    if bars and bars[-1]["t"][:10] == today:
+        bars = bars[:-1]
+    return bars
+
+
 def get_doc(sym):
+    if crypto_sym(sym):
+        return deribit_doc(crypto_sym(sym))
     if DEMO:
         return demo_doc(sym)
     last = "errore sconosciuto"
@@ -61,6 +139,7 @@ def analyse_symbol(sym):
     sym = sym.strip().upper()
     if not SYMBOL.match(sym):
         raise ValueError("Simbolo non valido.")
+    sym = crypto_sym(sym) or sym
     with CLOCK:
         hit = CACHE.get(sym)
         if hit and time.time() - hit[0] < 300:
@@ -78,6 +157,7 @@ def analyse_doc(sym, doc):
     sym = sym.strip().upper()
     if not SYMBOL.match(sym):
         raise ValueError("Simbolo non valido.")
+    sym = crypto_sym(sym) or sym
     if not isinstance(doc, dict):
         raise ValueError("Dati non validi.")
     res = opt.analyse(doc, sym)
@@ -163,6 +243,7 @@ def _alp_get(path, params):
 
 def ext_quote(sym):
     sym = sym.strip().upper()
+    _no_crypto(sym)
     if not re.match(r"^[A-Z.\-]{1,10}$", sym):
         raise ValueError("Simbolo non valido.")
     if DEMO:
@@ -409,6 +490,7 @@ def _demo_wy_bars(sym):
 
 def wyckoff_query(sym):
     sym = sym.strip().upper()
+    _no_crypto(sym)
     if not re.match(r"^[A-Z.\-]{1,10}$", sym):
         raise ValueError("Simbolo non valido: per ora funzionano i titoli e gli ETF, non gli indici.")
     if DEMO:
@@ -460,6 +542,16 @@ def volctx_query(sym, iv=None):
         raise ValueError("Simbolo non valido: per ora funzionano i titoli e gli ETF, non gli indici.")
     if iv is not None and not (3 <= iv <= 400):
         iv = None
+    cs_ = crypto_sym(sym)
+    if cs_:                                                     # cripto: barre giornaliere da Deribit, 365 giorni l'anno
+        now = time.time(); c = VC_CACHE.get(cs_)
+        if c and now - c[0] < 600:
+            return opt.realized_context(c[1], iv, ppy=365)
+        bars = _demo_wy_bars(cs_) if DEMO else crypto_bars(cs_)
+        if not bars:
+            raise ValueError("Deribit non ha dati giornalieri per %s." % cs_)
+        VC_CACHE[cs_] = (now, bars)
+        return opt.realized_context(bars, iv, ppy=365)
     if DEMO:
         return opt.realized_context(_demo_wy_bars(sym), iv)
     if not (ALPACA_ID and ALPACA_SECRET):
@@ -518,6 +610,7 @@ def _demo_id_bars(sym):
 
 def intraday_query(sym, sd=None):
     sym = sym.strip().upper()
+    _no_crypto(sym)
     if not re.match(r"^[A-Z.\-]{1,10}$", sym):
         raise ValueError("Simbolo non valido: per ora funzionano i titoli e gli ETF, non gli indici.")
     if DEMO:

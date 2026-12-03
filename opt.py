@@ -36,7 +36,9 @@ def last_session(d):
 
 
 def parse_chain(doc):
-    """Documento CBOE -> (spot, data_di_riferimento, contratti)."""
+    """Documento CBOE -> (spot, data_di_riferimento, contratti). Un documento con la chiave "deribit" è una catena cripto."""
+    if doc.get("deribit"):
+        return parse_deribit(doc)
     data = doc.get("data") or {}
     spot = f(data.get("current_price")) or f(data.get("close"))
     ts = str(doc.get("timestamp") or "")
@@ -59,7 +61,57 @@ def parse_chain(doc):
         out.append({"exp": exp, "type": m.group(3), "k": int(m.group(4)) / 1000.0, "bid": bid, "ask": ask, "mid": mid,
                     "iv": f(o.get("iv")), "oi": int(f(o.get("open_interest"))), "vol": int(f(o.get("volume"))),
                     "delta": f(o.get("delta")), "gamma": f(o.get("gamma")), "sym": o.get("option"),
-                    "ltt": _date_of(o.get("last_trade_time"))})
+                    "ltt": _date_of(o.get("last_trade_time")), "m": 100})
+    return spot, asof, out
+
+
+DERIBIT = re.compile(r"^(BTC|ETH)-(\d{1,2})([A-Z]{3})(\d{2})-([0-9d]+)-([CP])$")
+_MON = {m: i + 1 for i, m in enumerate("JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC".split())}
+
+
+def _bs_delta_gamma(S, K, iv, T, kind):
+    if S <= 0 or K <= 0 or iv <= 0 or T <= 0:
+        return 0.0, 0.0
+    sd = iv * math.sqrt(T)
+    d1 = (math.log(S / K) + 0.5 * sd * sd) / sd
+    delta = _ND.cdf(d1) if kind == "C" else _ND.cdf(d1) - 1.0
+    return delta, math.exp(-0.5 * d1 * d1) / math.sqrt(2 * math.pi) / (S * sd)
+
+
+def parse_deribit(doc):
+    """Catena Deribit (BTC/ETH) -> (spot, data, contratti) nello stesso formato della CBOE.
+    Differenze: 1 contratto = 1 moneta (m=1), premi quotati in moneta (convertiti in $ con l'indice), scadenza alle 08:00 UTC,
+    delta e gamma ricalcolati con Black-Scholes dalla IV di mark perché l'elenco riassuntivo non li contiene."""
+    d = doc.get("deribit") or {}
+    spot = f(d.get("index"))
+    ts = str(doc.get("timestamp") or "")
+    try:
+        now = datetime.datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=datetime.timezone.utc)
+    except ValueError:
+        now = datetime.datetime.now(datetime.timezone.utc)
+    asof = now.astimezone(datetime.timezone.utc).date()
+    out = []
+    for o in d.get("book") or []:
+        m = DERIBIT.match(str(o.get("instrument_name", "")))
+        if not m or m.group(3) not in _MON:
+            continue
+        try:
+            exp = datetime.date(2000 + int(m.group(4)), _MON[m.group(3)], int(m.group(2)))
+            k = float(m.group(5).replace("d", "."))
+        except ValueError:
+            continue
+        iv = f(o.get("mark_iv")) / 100.0
+        und = f(o.get("underlying_price")) or spot
+        bid, ask, mark = f(o.get("bid_price")) * spot, f(o.get("ask_price")) * spot, f(o.get("mark_price")) * spot
+        mid = (bid + ask) / 2 if bid > 0 and ask > 0 else mark
+        exp_dt = datetime.datetime(exp.year, exp.month, exp.day, 8, tzinfo=datetime.timezone.utc)
+        T = max((exp_dt - now).total_seconds() / 86400.0, 0.02) / 365.0
+        delta, gamma = _bs_delta_gamma(und, k, iv, T, m.group(6))
+        out.append({"exp": exp, "type": m.group(6), "k": k, "bid": bid, "ask": ask, "mid": mid, "iv": iv,
+                    "oi": f(o.get("open_interest")), "vol": f(o.get("volume")), "delta": delta, "gamma": gamma,
+                    "sym": o.get("instrument_name"), "ltt": None, "m": 1})
     return spot, asof, out
 
 
@@ -97,7 +149,7 @@ def gex_curve(cs, spot, asof):
         sign = 1 if c["type"] == "C" else -1
         for i, m in enumerate(GRID):
             S = spot * m
-            out[i] += sign * bs_gamma(S, c["k"], c["iv"], T) * c["oi"] * 100 * S * S * 0.01 / 1e6
+            out[i] += sign * bs_gamma(S, c["k"], c["iv"], T) * c["oi"] * c["m"] * S * S * 0.01 / 1e6
     return out
 
 
@@ -116,7 +168,7 @@ def zero_gamma(curve, spot):
 
 def gex_of(c, spot):
     """Esposizione gamma di un contratto in milioni di $ per un movimento dell'1% (gamma del feed x OI x 100 x prezzo^2 x 1%)."""
-    return c["gamma"] * c["oi"] * 100 * spot * spot * 0.01 / 1e6
+    return c["gamma"] * c["oi"] * c["m"] * spot * spot * 0.01 / 1e6
 
 
 def walls(cs, spot):
@@ -147,20 +199,22 @@ def ratio(a, b):
 
 
 def analyse(doc, symbol, today=None):
+    crypto = bool(doc.get("deribit"))
+    ppy = 365.0 if crypto else 252.0              # giorni di negoziazione in un anno: le cripto scambiano sempre
     spot, ts_date, cs = parse_chain(doc)
     # La data del file CBOE è quella in cui è stato generato, non della seduta: nel fine settimana indica sabato/domenica.
     # La seduta vera è l'ultimo scambio registrato nei contratti; se manca, l'ultimo giorno di borsa aperta.
     ltts = [c["ltt"] for c in cs if c["ltt"] and c["vol"] > 0 and c["ltt"] <= ts_date]
-    trade_date = max(ltts) if ltts else last_session(ts_date)
+    trade_date = ts_date if crypto else (max(ltts) if ltts else last_session(ts_date))
     # I giorni alla scadenza si contano da oggi (se i dati sono di venerdì e siamo domenica, mancano due giorni in meno).
-    asof = max(trade_date, today or datetime.date.today())
+    asof = ts_date if crypto else max(trade_date, today or datetime.date.today())
     if spot <= 0 or not cs:
         raise ValueError("La catena di opzioni di %s è vuota o non valida." % symbol)
     cs = [c for c in cs if c["exp"] >= asof]
     cv = sum(c["vol"] for c in cs if c["type"] == "C"); pv = sum(c["vol"] for c in cs if c["type"] == "P")
     co = sum(c["oi"] for c in cs if c["type"] == "C"); po = sum(c["oi"] for c in cs if c["type"] == "P")
-    cprem = sum(c["vol"] * c["mid"] * 100 for c in cs if c["type"] == "C")
-    pprem = sum(c["vol"] * c["mid"] * 100 for c in cs if c["type"] == "P")
+    cprem = sum(c["vol"] * c["mid"] * c["m"] for c in cs if c["type"] == "C")
+    pprem = sum(c["vol"] * c["mid"] * c["m"] for c in cs if c["type"] == "P")
     exps = sorted({c["exp"] for c in cs})
     per = []
     curves = []
@@ -204,10 +258,11 @@ def analyse(doc, symbol, today=None):
     wall_c = sorted([c for c in nc if c["type"] == "C" and c["k"] >= spot], key=lambda c: -c["oi"])[:3]
     wall_p = sorted([c for c in nc if c["type"] == "P" and c["k"] <= spot], key=lambda c: -c["oi"])[:3]
     # attività insolita: tanto volume rispetto all'open interest, con premio rilevante
-    un = [c for c in cs if c["vol"] >= 300 and c["vol"] >= c["oi"] and c["vol"] * c["mid"] * 100 >= 50000]
+    minvol = 5 if crypto else 300          # per le cripto il volume è in monete (5 BTC ≈ mezzo milione di $)
+    un = [c for c in cs if c["vol"] >= minvol and c["vol"] >= c["oi"] and c["vol"] * c["mid"] * c["m"] >= 50000]
     un.sort(key=lambda c: -c["vol"] * c["mid"])
     unusual = [{"sym": c["sym"], "type": c["type"], "k": c["k"], "exp": c["exp"].isoformat(), "vol": c["vol"], "oi": c["oi"],
-                "premium": round(c["vol"] * c["mid"] * 100), "iv": round(c["iv"] * 100, 1)} for c in un[:12]]
+                "premium": round(c["vol"] * c["mid"] * c["m"]), "iv": round(c["iv"] * 100, 1)} for c in un[:12]]
     # dati per strike (grafici): solo gli strike entro il 25% dal prezzo, prime 6 scadenze
     by_exp = {}
     for e in exps[:10]:
@@ -236,7 +291,7 @@ def analyse(doc, symbol, today=None):
     gex = 0.0
     for c in cs:
         if (c["exp"] - asof).days <= 45:
-            gex += (1 if c["type"] == "C" else -1) * c["gamma"] * c["oi"] * 100 * spot * spot * 0.01
+            gex += (1 if c["type"] == "C" else -1) * c["gamma"] * c["oi"] * c["m"] * spot * spot * 0.01
     # lettura
     score, why = 0, []
     pcv = ratio(pv, cv)
@@ -256,7 +311,7 @@ def analyse(doc, symbol, today=None):
     intraday = None
     # IV per la deviazione di un giorno: prima scadenza con almeno 3 giorni, perché la IV delle scadenze di oggi/domani è gonfiata
     iv_front = next((p["atm_iv"] for p in per if p["atm_iv"] and p["dte"] >= 3), None) or next((p["atm_iv"] for p in per if p["atm_iv"]), None)
-    daily = spot * (iv_front / 100.0) * math.sqrt(1 / 252.0) if iv_front else spot * 0.01     # 1 deviazione standard di un giorno di borsa
+    daily = spot * (iv_front / 100.0) * math.sqrt(1 / ppy) if iv_front else spot * 0.01     # 1 deviazione standard di un giorno di borsa
     wpct = min(max(2 * daily / spot, 0.02), 0.10)                                               # finestra: ±2σ giornaliere, tra 2% e 10%
     lo_k, hi_k = spot * (1 - wpct), spot * (1 + wpct)
     irows, allc = [], []
@@ -286,7 +341,7 @@ def analyse(doc, symbol, today=None):
             "call_premium": round(cprem), "put_premium": round(pprem),
             "expiries": per, "totals": totals, "intraday": intraday, "near_exp": near.isoformat(),
             "wall_calls": [{"k": c["k"], "oi": c["oi"]} for c in wall_c], "wall_puts": [{"k": c["k"], "oi": c["oi"]} for c in wall_p],
-            "volctx": vol_context(cs, spot, asof, iv_front), "unusual": unusual, "unusual_count": len(un), "by_exp": by_exp, "skew": skew, "gex": round(gex / 1e6, 1), "score": score, "label": label, "why": why,
+            "crypto": crypto, "mult": 1 if crypto else 100, "volctx": vol_context(cs, spot, asof, iv_front), "unusual": unusual, "unusual_count": len(un), "by_exp": by_exp, "skew": skew, "gex": round(gex / 1e6, 1), "score": score, "label": label, "why": why,
             "contracts": len(cs)}
 
 
@@ -367,7 +422,7 @@ def _pfmt(p):
     return "<0,001" if p < 0.001 else ("=%.3f" % p).replace(".", ",")
 
 
-def normality_check(bars, iv_pct=None, k=10, window=250):
+def normality_check(bars, iv_pct=None, k=10, window=250, ppy=252):
     """Controllo della normalità dei rendimenti giornalieri (ultimi `window` giorni).
     1) forma: chi-quadro con media e deviazione stimate sui dati (gradi di libertà k-3) + asimmetria, curtosi, code;
     2) calibrazione della IV: chi-quadro con la deviazione giornaliera implicita di oggi (gradi di libertà k-1).
@@ -415,7 +470,7 @@ def normality_check(bars, iv_pct=None, k=10, window=250):
     if out["shape"]["p"] < 0.01 and not al:
         al.append({"kind": "forma", "level": "warn", "text": "Il chi-quadro rifiuta la normalità (p%s) ma curtosi e asimmetria da sole non indicano un problema chiaro: la differenza può stare nella parte centrale della distribuzione." % _pfmt(out["shape"]["p"])})
     if iv_pct and iv_pct > 0:
-        sdi = iv_pct / 100.0 / math.sqrt(252)
+        sdi = iv_pct / 100.0 / math.sqrt(ppy)
         zi = [v / sdi for v in r]                  # media zero e σ dato: nessun parametro stimato
         xi, oi, ei = _chi_equiprob(zi, k)
         dfi = k - 1
@@ -435,7 +490,7 @@ def normality_check(bars, iv_pct=None, k=10, window=250):
     return out
 
 
-def realized_context(bars, iv_pct):
+def realized_context(bars, iv_pct, ppy=252):
     """bars: barre giornaliere {t,c} crescenti. iv_pct: IV (in %) della scadenza vicina, usata per la deviazione di un giorno.
     Volatilità realizzata, premio di volatilità e frequenza con cui il titolo ha davvero superato ±1σ e ±2σ giornaliere."""
     c = [float(b["c"]) for b in bars if b.get("c")]
@@ -448,7 +503,7 @@ def realized_context(bars, iv_pct):
         if len(x) < 5:
             return None
         m = sum(x) / len(x)
-        return 100 * math.sqrt(sum((v - m) ** 2 for v in x) / (len(x) - 1)) * math.sqrt(252)
+        return 100 * math.sqrt(sum((v - m) ** 2 for v in x) / (len(x) - 1)) * math.sqrt(ppy)
     rv10, rv20, rv60, rvy = rv(r[-10:]), rv(r[-20:]), rv(r[-60:]), rv(r[-250:])
     roll = [rv(r[i - 20:i]) for i in range(20, len(r) + 1)]
     pct = None
@@ -460,7 +515,7 @@ def realized_context(bars, iv_pct):
     if iv_pct and rv20:
         out["vrp"] = round(iv_pct - rv20, 1); out["ratio"] = round(iv_pct / rv20, 2)
     if iv_pct:
-        sd = iv_pct / 100 / math.sqrt(252)
+        sd = iv_pct / 100 / math.sqrt(ppy)
         w = sr[-250:]; n = len(w)
         n1 = sum(1 for v in w if abs(v) > sd); n2 = sum(1 for v in w if abs(v) > 2 * sd)
         nd = sum(1 for v in w if v < -2 * sd)
@@ -471,7 +526,7 @@ def realized_context(bars, iv_pct):
         cc, pc = float(bars[i]["c"]), float(bars[i - 1]["c"])
         rec.append({"d": str(bars[i].get("t", ""))[:10], "c": round(cc, 2), "pct": round(100 * (cc / pc - 1), 2)})
     out["recent"] = rec                      # per controllare a mano i dati contro il broker
-    out["normality"] = normality_check(bars, iv_pct)
+    out["normality"] = normality_check(bars, iv_pct, ppy=ppy)
     rd = out["reads"]
     if out["ratio"] is not None:
         q = out["ratio"]

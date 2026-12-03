@@ -32,7 +32,7 @@ svg{width:100%;height:auto;display:block} .age{font-size:12px}
 </style>
 </head>
 <body>
-<h1><span>OptionsLens</span><small>v1.3 (χ²) · <a href="#" id="thm" style="color:var(--mut)">tema</a></small></h1>
+<h1><span>OptionsLens</span><small>v1.4 (cripto) · <a href="#" id="thm" style="color:var(--mut)">tema</a></small></h1>
 <div class="mut">Cosa fanno le opzioni di un titolo: volumi, premi, muri di open interest, volatilità, attività insolita. Dati CBOE ritardati di circa 15 minuti, ultima sessione disponibile.</div>
 <div class="card" id="pwbox" style="display:none"><label>Password</label><input id="pw" type="password"></div>
 <div class="tabs"><button id="t1" class="on">Analisi</button><button id="t2">Scanner</button><button id="t3">Rotazione</button><button id="t4">Stress</button><button id="t5">Flussi</button></div>
@@ -125,8 +125,8 @@ async function api(sym){
   const r=await fetch("/api/chain?symbol="+encodeURIComponent(sym),{headers:hdrs()});
   const j=await r.json();
   if(r.ok)return j;
-  if(/403|CBOE|connessione/i.test(j.error||"")){
-    try{return await viaPhone(sym)}catch(e){throw new Error((j.error||"errore")+" | Tentativo dal telefono: "+e.message)}
+  if(/403|CBOE|Deribit|connessione/i.test(j.error||"")){
+    try{return await (cryptoSym(sym)?viaPhoneCrypto(cryptoSym(sym)):viaPhone(sym))}catch(e){throw new Error((j.error||"errore")+" | Tentativo dal telefono: "+e.message)}
   }
   throw new Error(j.error||"errore");
 }
@@ -302,11 +302,11 @@ function show(r,saved){
   const c=r.label=="rialzista"?"ok":r.label=="ribassista"?"bad":"warn";
   const share=(r.call_premium+r.put_premium)>0?100*r.call_premium/(r.call_premium+r.put_premium):50;
   const exps=Object.keys(r.by_exp||{}),sel=window.__exp&&exps.includes(window.__exp)?window.__exp:(exps.includes(r.near_exp)?r.near_exp:exps[0]);
-  let h=`<div class="card"><div class="mut">${r.symbol} · ${n2(r.spot)} $ · seduta del ${r.trade_date||r.asof} · ${n0(r.contracts)} contratti · <span class="age">${saved?"ultima analisi salvata (offline)":ageText(r)}</span></div>
+  let h=`<div class="card"><div class="mut">${r.symbol} · ${n2(r.spot)} $ · ${r.crypto?"dati del":"seduta del"} ${r.trade_date||r.asof} · ${n0(r.contracts)} contratti · <span class="age">${saved?"ultima analisi salvata (offline)":ageText(r)}</span></div>
    <div class="big ${c}">Lettura: ${r.label}</div>
    ${r.why.map(w=>`<div class="mut">• ${w}</div>`).join("")||'<div class="mut">Pochi scambi per trarre una lettura.</div>'}</div>`;
-  h+=pmCard(r);
-  h+=wyCard(r);
+  h+=cryptoCard(r);
+  if(!r.crypto){h+=pmCard(r);h+=wyCard(r)}
   h+=`<div class="card"><b>Chi sta scambiando cosa</b>
    <div class="row"><span>Volume call / put</span><b>${n0(r.cvol)} / ${n0(r.pvol)}</b></div>
    <div class="row"><span>Rapporto put/call sui volumi</span><b>${n2(r.pc_vol)}</b></div>
@@ -328,7 +328,7 @@ function show(r,saved){
     <div class="mut">Linee: <span style="color:#ff5c5c">put wall</span>, <span style="color:#3ddc97">call wall</span>, <span style="color:#9b8cff">max pain</span>, <span style="color:#4ea8ff">zero gamma</span>, <span style="color:#c9a227">±1σ</span> e <span style="color:#b0b8c9">±2σ</span> (puntini); tratteggiata gialla = prezzo attuale. Più alte sono le barre, più contratti ci sono a quello strike.</div>${strikeTable(r.by_exp[sel],r.spot,LV)}</div>`;
   }
   h+=modeCard();
-  if(MODE=="intra"&&r.intraday){h+=idCard(r)+intraCards(r)}else{
+  if(MODE=="intra"&&r.intraday){h+=(r.crypto?"":idCard(r))+intraCards(r)}else{
   {const L=(r.expiries||[]).map(e=>`<tr><td>${e.exp.slice(5)}<br><span class="mut">${e.dte} gg</span></td><td class="bad">${wcell(e.put_wall,e.put_wall_in,r.spot,e)}</td><td class="ok">${wcell(e.call_wall,e.call_wall_in,r.spot,e)}</td><td>${e.max_pain==null?"n/d":n2(e.max_pain)}</td><td>${e.zero_gamma==null?"n/d":n2(e.zero_gamma)}</td></tr>`).join(""),T=r.totals||{};
   h+=`<div class="card"><b>Livelli per scadenza</b><table><tr><th>Scadenza</th><th>Put wall</th><th>Call wall</th><th>Max pain</th><th>Zero γ</th></tr>${L}<tr><td><b>Tutte</b><br><span class="mut">${(r.expiries||[]).length} scad.</span></td><td class="bad">${wcell(T.put_wall,null,r.spot,null)}</td><td class="ok">${wcell(T.call_wall,null,r.spot,null)}</td><td>${T.max_pain==null?"n/d":n2(T.max_pain)}</td><td>${T.zero_gamma==null?"n/d":n2(T.zero_gamma)}</td></tr></table>
   <div class="mut">Definizioni complete in fondo alla pagina. <b>Put/Call wall</b>: strike con più <b>gamma × open interest</b> sul lato put (fino allo strike al denaro) e sul lato call (dallo strike al denaro in su): è lì che la copertura di chi fa mercato pesa di più. Sotto ogni muro c'è la distanza dal prezzo; se il muro è fuori dalla fascia ±1σ, sotto compare quello più vicino <b>dentro</b> la fascia (la zona dove il prezzo arriva più spesso). <b>Max pain</b>: calcolato su tutta la catena. <b>Zero γ</b>: n/d = nessun passaggio per zero entro ±15%.</div></div>`}
@@ -368,9 +368,9 @@ function show(r,saved){
   const es=$("expsel");if(es)es.onchange=()=>{window.__exp=es.value;show(LAST,saved)};
 }
 async function go(sym){
-  sym=(sym||$("sym").value).trim().toUpperCase();$("sym").value=sym;drawFavs();
+  sym=(sym||$("sym").value).trim().toUpperCase();sym=cryptoSym(sym)||sym;$("sym").value=sym;drawFavs();
   $("err").textContent="";$("go").disabled=true;$("go").textContent="Scarico…";
-  try{const r=await api(sym);r.share=(r.call_premium+r.put_premium)>0?100*r.call_premium/(r.call_premium+r.put_premium):50;saveSnap(r);lsset("ol_last_"+sym,r);window.__exp=null;show(r);oiSave(r);vhSave(r);alpFetch(sym);wyAuto(sym);vcAuto(r)}
+  try{const r=await api(sym);r.share=(r.call_premium+r.put_premium)>0?100*r.call_premium/(r.call_premium+r.put_premium):50;saveSnap(r);lsset("ol_last_"+sym,r);window.__exp=null;show(r);oiSave(r);vhSave(r);if(!r.crypto){alpFetch(sym);wyAuto(sym)}vcAuto(r)}
   catch(e){$("err").textContent=e.message;const old=ls("ol_last_"+sym,null);if(old){window.__exp=null;show(old,true)}}
   $("go").disabled=false;$("go").textContent="Analizza";
 }
@@ -492,6 +492,22 @@ async function wyAuto(sym){
   catch(e){window.__wy[sym]={ok:false,error:"server non raggiungibile",at:Date.now()}}
   if(LAST&&LAST.symbol===sym)show(LAST)}
 
+/* cripto: BTC ed ETH vanno su Deribit (senza chiavi), tutto il resto sulla CBOE */
+const CRYPTO={BTC:"BTC",XBT:"BTC",BTCUSD:"BTC","BTC-USD":"BTC",BITCOIN:"BTC",ETH:"ETH",ETHUSD:"ETH","ETH-USD":"ETH",ETHEREUM:"ETH"};
+function cryptoSym(s){return CRYPTO[(s||"").trim().toUpperCase()]||null}
+async function viaPhoneCrypto(cur){
+  const G=async(m,q)=>{const r=await fetch("https://www.deribit.com/api/v2/public/"+m+"?"+new URLSearchParams(q));if(!r.ok)throw new Error("risposta "+r.status);const j=await r.json();if(!("result" in j))throw new Error("risposta senza risultato");return j.result};
+  let doc;
+  try{const [book,idx]=await Promise.all([G("get_book_summary_by_currency",{currency:cur,kind:"option"}),G("get_index_price",{index_name:cur.toLowerCase()+"_usd"})]);
+    doc={timestamp:new Date().toISOString().slice(0,19)+"Z",deribit:{book,index:idx.index_price}}}
+  catch(e){throw new Error("anche dal telefono Deribit non risponde ("+e.message+")")}
+  const r2=await fetch("/api/analyse?symbol="+cur,{method:"POST",headers:hdrs(),body:JSON.stringify(doc)});
+  const j=await r2.json();if(!r2.ok)throw new Error(j.error||"errore");return j}
+function cryptoCard(r){
+  if(!r.crypto)return "";
+  return `<div class="card"><b>Opzioni cripto · Deribit</b>
+   <div class="mut">Mercato aperto 24 ore su 24, scadenze alle 08:00 UTC. Un contratto vale 1 ${r.symbol} (non 100 azioni): i premi sono convertiti in dollari con l'indice. Delta e gamma sono ricalcolati dalla IV di mark. L'open interest di Deribit arriva con circa 8 ore di ritardo, quindi la variazione di OI è meno fresca che sulle azioni. L'ipotesi "i clienti comprano e chi fa mercato vende" alla base di GEX e muri è meno affidabile nelle cripto: leggi i muri con più cautela. Mancano apertura, pre-market e VWAP di giornata, che qui non hanno senso. Contesto, non segnali né consigli finanziari.</div></div>`}
+
 /* contesto di volatilità: skew 25Δ, ali 10Δ, IV contro volatilità realizzata, frequenza dei movimenti oltre ±σ; percentili sullo storico salvato qui */
 window.__vc=window.__vc||{};
 const VHKEEP=120,VHSYMS=25;
@@ -507,7 +523,7 @@ function vhPct(r,i,val){
   const a=Object.keys(s).filter(d=>d<cur).map(d=>s[d][i]).filter(x=>x!=null);
   if(a.length<10)return {n:a.length};return {n:a.length,p:Math.round(100*a.filter(x=>x<=val).length/a.length)}}
 async function vcAuto(r){
-  const sym=r.symbol;if(!META.ext||sym.startsWith("_"))return;const c=window.__vc[sym];if(c&&c.at&&Date.now()-c.at<300000)return;
+  const sym=r.symbol;if((!META.ext&&!r.crypto)||sym.startsWith("_"))return;const c=window.__vc[sym];if(c&&c.at&&Date.now()-c.at<300000)return;
   const iv=r.volctx&&r.volctx.iv_front;
   try{const x=await fetch("/api/volctx?symbol="+encodeURIComponent(sym)+(iv?"&iv="+iv:""),{headers:hdrs()}),j=await x.json();
     window.__vc[sym]=j.ok?{ok:true,j,at:Date.now()}:{ok:false,error:j.error,at:Date.now()}}
@@ -553,7 +569,7 @@ function nrChart(j){
   g+=`<text x="${P+4}" y="${Ht-4}" fill="${css('--bad')}" font-size="11">code a sinistra: ribassi</text><text x="${W-10}" y="${Ht-4}" fill="${css('--ok')}" font-size="11" text-anchor="end">code a destra: rialzi</text>`;
   return `<svg viewBox="0 0 ${W} ${Ht}">${g}</svg>`}
 function nrCard(r){
-  if(!META.ext||r.symbol.startsWith("_"))return "";
+  if((!META.ext&&!r.crypto)||r.symbol.startsWith("_"))return "";
   const X=window.__vc[r.symbol];
   let b=`<div class="card"><b>Normalità dei rendimenti (χ²)</b>`;
   if(!X)return b+`<div class="mut">Sto leggendo i rendimenti giornalieri…</div></div>`;
