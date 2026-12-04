@@ -322,10 +322,12 @@ function show(r,saved){
   h+=saved?"":oiCard(oiCompare(r));
   const LV=levels((r.expiries||[]).find(e=>e.exp==sel));
   if(exps.length){
-    h+=`<div class="card"><b>Strike per scadenza</b><select id="expsel" style="margin-top:6px">${exps.map(e=>`<option ${e==sel?"selected":""}>${e}</option>`).join("")}</select>
+    h+=`<div class="card"><b>Strike per scadenza</b><select id="expsel" style="margin-top:6px">${exps.map(e=>{const x=(r.expiries||[]).find(z=>z.exp==e);return `<option value="${e}" ${e==sel?"selected":""}>${e}${x?" · "+x.dte+" gg":""}</option>`}).join("")}</select>
     <label>Open interest (contratti aperti) <span class="ok">■ call</span> <span class="bad">■ put</span></label>${oiChart(r.by_exp[sel],r.spot,"oi",LV)}
     <label>Volume di oggi <span class="ok">■ call</span> <span class="bad">■ put</span></label>${oiChart(r.by_exp[sel],r.spot,"vol",LV)}
     <label>Volatilità implicita per strike (smile) <span class="ok">■ call</span> <span class="bad">■ put</span></label>${smileChart(r.by_exp[sel],r.spot,LV)}
+    ${(()=>{const x=(r.expiries||[]).find(z=>z.exp==sel);if(!x)return "";const u=r.crypto?" "+r.symbol:" contratti";
+      return `<div class="row"><span>Più put aperte (solo open interest)</span><b class="bad">${x.put_oi_top?n2(x.put_oi_top.k)+" · "+n0(x.put_oi_top.oi)+u:"n/d"}</b></div><div class="row"><span>Più call aperte (solo open interest)</span><b class="ok">${x.call_oi_top?n2(x.call_oi_top.k)+" · "+n0(x.call_oi_top.oi)+u:"n/d"}</b></div><div class="row"><span>Max pain di questa scadenza</span><b>${x.max_pain==null?"n/d":n2(x.max_pain)}</b></div>`})()}
     <div class="mut">Linee: <span style="color:#ff5c5c">put wall</span>, <span style="color:#3ddc97">call wall</span>, <span style="color:#9b8cff">max pain</span>, <span style="color:#4ea8ff">zero gamma</span>, <span style="color:#c9a227">±1σ</span> e <span style="color:#b0b8c9">±2σ</span> (puntini); tratteggiata gialla = prezzo attuale. Più alte sono le barre, più contratti ci sono a quello strike.</div>${strikeTable(r.by_exp[sel],r.spot,LV)}</div>`;
   }
   h+=modeCard();

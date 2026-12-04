@@ -53,6 +53,26 @@ class Analyse(unittest.TestCase):
         c = max(cs, key=lambda c: c["gamma"] * c["oi"])
         self.assertAlmostEqual(opt.gex_of(c, spot), c["gamma"] * c["oi"] * spot * spot * 0.01 / 1e6)
 
+    def test_all_expiries_for_crypto(self):             # il thread guardava una scadenza lontana: deve esserci nell'elenco e nel grafico
+        d = server.demo_deribit_doc("BTC"); now = datetime.datetime.now(datetime.timezone.utc); far = (now + datetime.timedelta(days=112)).date()
+        tag = "%d%s%s" % (far.day, far.strftime("%b").upper(), far.strftime("%y"))
+        for dd in range(70, 76):                            # altre scadenze intermedie: la lontana è oltre le prime 10
+            e = (now + datetime.timedelta(days=dd)).date()
+            d["deribit"]["book"].append({"instrument_name": "BTC-%d%s%s-60000-C" % (e.day, e.strftime("%b").upper(), e.strftime("%y")), "mark_iv": 55, "mark_price": 0.05, "open_interest": 10.0, "volume": 0, "underlying_price": 97000.0})
+        for k, oi in ((40000, 3012.0), (55000, 400.0), (70000, 900.0)):
+            d["deribit"]["book"].append({"instrument_name": "BTC-%s-%d-P" % (tag, k), "mark_iv": 60, "mark_price": 0.02, "open_interest": oi, "volume": 1, "underlying_price": 97000.0})
+        d["deribit"]["book"] += [{"instrument_name": "BTC-%s-%d-C" % (tag, 97000), "mark_iv": 55, "mark_price": 0.05, "open_interest": 100.0, "volume": 0, "underlying_price": 97000.0}]
+        d["deribit"]["index"] = 57000.0                      # prezzo realistico: 40.000 è circa -30%, oltre la vecchia finestra del 25%
+        r = opt.analyse(d, "BTC"); iso = far.isoformat()
+        self.assertGreater(len(r["expiries"]), 10)
+        self.assertIn(iso, r["by_exp"]); self.assertIn(iso, [e["exp"] for e in r["expiries"]])
+        x = [e for e in r["expiries"] if e["exp"] == iso][0]
+        self.assertEqual(x["put_oi_top"]["k"], 40000.0); self.assertEqual(x["put_oi_top"]["oi"], 3012.0)     # il muro di put del thread
+        self.assertTrue(any(row["k"] == 40000.0 for row in r["by_exp"][iso]))       # con la vecchia finestra del 25% questo strike spariva dal grafico
+
+    def test_stock_still_first_ten(self):
+        r = server.analyse_symbol("NVDA"); self.assertLessEqual(len(r["expiries"]), 10)
+
     def test_stock_unchanged(self):                      # le azioni continuano a usare 100 e 252
         r = server.analyse_symbol("NVDA"); self.assertFalse(r["crypto"]); self.assertEqual(r["mult"], 100)
 

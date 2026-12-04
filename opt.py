@@ -218,7 +218,10 @@ def analyse(doc, symbol, today=None):
     exps = sorted({c["exp"] for c in cs})
     per = []
     curves = []
-    for e in exps[:10]:
+    # azioni: prime 10 scadenze. Cripto: Deribit ha giornaliere, settimanali, mensili e trimestrali fino a un anno,
+    # quindi le prime 10 coprono solo un paio di mesi: si mostrano tutte (i totali "insieme" restano sulle prime 10).
+    exps_show = exps if crypto else exps[:10]
+    for i_e, e in enumerate(exps_show):
         ec = [c for c in cs if c["exp"] == e]
         calls = {c["k"]: c for c in ec if c["type"] == "C"}; puts = {c["k"]: c for c in ec if c["type"] == "P"}
         both = sorted(set(calls) & set(puts), key=lambda k: abs(k - spot))
@@ -233,7 +236,8 @@ def analyse(doc, symbol, today=None):
         cwall, pwall = w["call_wall"], w["put_wall"]
         curve = gex_curve(ec, spot, asof)
         gnet = round(sum((1 if c['type'] == 'C' else -1) * gex_of(c, spot) for c in ec), 1)
-        curves.append(curve)
+        if i_e < 10:
+            curves.append(curve)
         sd = None
         if atm_iv:
             sd = spot * (atm_iv / 100.0) * math.sqrt(max((e - asof).days, 0.5) / 365.0)   # 1 deviazione standard in $
@@ -265,10 +269,11 @@ def analyse(doc, symbol, today=None):
                 "premium": round(c["vol"] * c["mid"] * c["m"]), "iv": round(c["iv"] * 100, 1)} for c in un[:12]]
     # dati per strike (grafici): solo gli strike entro il 25% dal prezzo, prime 6 scadenze
     by_exp = {}
-    for e in exps[:10]:
+    win_pct = 0.45 if crypto else 0.25          # le cripto hanno muri molto più lontani dal prezzo (per esempio -25% o più)
+    for e in exps_show:
         rows = {}
         for c in cs:
-            if c["exp"] != e or abs(c["k"] / spot - 1) > 0.25:
+            if c["exp"] != e or abs(c["k"] / spot - 1) > win_pct:
                 continue
             r = rows.setdefault(c["k"], {"k": c["k"], "coi": 0, "poi": 0, "cvol": 0, "pvol": 0, "civ": None, "piv": None, "cg": 0.0, "pg": 0.0})
             if c["type"] == "C":
