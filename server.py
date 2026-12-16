@@ -1,5 +1,5 @@
 """OptionsLens: lettura delle opzioni di un titolo e scanner sulla tua lista. Solo libreria standard Python."""
-import math
+import math, ssl, socket
 import json, os, re, time, threading, urllib.request, urllib.error, urllib.parse, random, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import opt
@@ -206,6 +206,20 @@ def clean_facts(body):
     return out
 
 
+def net_reason(e):
+    """Spiega in italiano perché una richiesta di rete è fallita (senza mai includere la chiave)."""
+    r = getattr(e, "reason", e)
+    if isinstance(r, ssl.SSLError):
+        return "errore di sicurezza SSL (%s): il telefono non si fida del certificato di Google, controlla data e ora del telefono." % type(r).__name__
+    if isinstance(r, socket.gaierror):
+        return "il telefono non riesce a trovare l'indirizzo di Google (DNS). Controlla internet o disattiva VPN e DNS privato."
+    if isinstance(r, (socket.timeout, TimeoutError)):
+        return "nessuna risposta entro 40 secondi (rete lenta o bloccata)."
+    if isinstance(r, ConnectionRefusedError):
+        return "connessione rifiutata (rete, VPN o blocco dati in background per Termux)."
+    return "%s: %s" % (type(r).__name__, str(r)[:120])
+
+
 def _gemini_call(model, payload):
     req = urllib.request.Request(GEMINI_BASE + "models/%s:generateContent" % model, data=json.dumps(payload).encode("utf-8"),
                                  headers={"Content-Type": "application/json", "x-goog-api-key": GEMINI_KEY})
@@ -257,8 +271,8 @@ def explain(body):
         if e.code == 429:
             raise ValueError("Limite di richieste Gemini raggiunto: riprova tra qualche minuto.")
         raise ValueError("Gemini non risponde ora (errore %d). Riprova tra poco." % e.code)
-    except (urllib.error.URLError, TimeoutError, OSError):
-        raise ValueError("Gemini non raggiungibile: serve la connessione a internet.")
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        raise ValueError("Gemini non raggiungibile: %s" % net_reason(e))
     cand = (doc.get("candidates") or [{}])[0]
     text = " ".join(p.get("text", "") for p in (cand.get("content") or {}).get("parts", []) if isinstance(p, dict) and not p.get("thought")).strip()
     text = re.sub(r"[*#`_]+", "", text)
