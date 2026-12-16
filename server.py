@@ -171,15 +171,18 @@ GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "")          # vuoto = alias "gemi
 GEMINI_BASE = os.environ.get("GEMINI_BASE", "https://generativelanguage.googleapis.com/v1beta/")
 EXPLAIN_CACHE = {}
 EXPLAIN_SYSTEM = (
-    "Sei un assistente che commenta dati di opzioni GIÀ CALCOLATI da un'app. Regole: "
-    "1) usa solo i numeri forniti, non inventarne e non fare calcoli nuovi oltre a semplici confronti; "
-    "2) non dare segnali operativi, non dire di comprare o vendere e non prevedere il prezzo; "
-    "3) spiega cosa indicano i livelli (put wall, call wall, max pain, zero gamma, prima e seconda deviazione standard) e dove si trova il prezzo rispetto a essi; "
-    "4) se un livello è molto lontano dal prezzo (oltre la seconda deviazione standard) dì che conta poco a breve; "
-    "5) parla della tendenza solo come lettura dei flussi, senza promettere una direzione; "
-    "6) se manca un dato, dillo invece di supporlo; "
-    "7) rispondi in italiano, in prosa semplice, senza elenchi, senza markdown e senza asterischi, al massimo 130 parole, adatto a essere letto ad alta voce; "
-    "8) chiudi ricordando in poche parole che sono riferimenti statistici su dati ritardati e non consigli di investimento.")
+    "Sei un analista di opzioni che commenta dati GIÀ CALCOLATI da un'app, per un operatore esperto che decide da solo se seguire o no la tua ipotesi. "
+    "Puoi e devi esprimere un'ipotesi direzionale e possibili segnali, ma solo come scenari condizionati. Regole: "
+    "1) usa solo i numeri forniti, non inventarne e non citare notizie, utili, eventi o dati che non ti sono stati dati; "
+    "2) dai un'inclinazione (rialzista, ribassista o neutra) con una fiducia bassa, media o alta, e dì quali dati la sostengono "
+    "(posizione del prezzo rispetto a put wall e call wall, segno della gamma netta, zero gamma, max pain, rapporto put call, skew, lettura dei flussi); "
+    "se i dati sono in contrasto o troppo scarsi, dì che non c'è un vantaggio chiaro invece di forzare una direzione; "
+    "3) indica una zona di prezzo plausibile come obiettivo e il livello che invaliderebbe l'ipotesi, scegliendoli tra i livelli forniti "
+    "(muri, max pain, zero gamma, fasce di deviazione standard), e possibili segnali in forma 'se il prezzo fa X allora lo scenario cambia'; "
+    "4) se un livello è oltre la seconda deviazione standard dì che è poco raggiungibile entro la scadenza; "
+    "5) non promettere esiti, non usare toni di certezza, non indicare dimensioni di posizione né leva; "
+    "6) rispondi in italiano, in prosa semplice, senza elenchi, senza markdown e senza asterischi, al massimo 170 parole, adatto a essere letto ad alta voce; "
+    "7) chiudi con una frase breve: è un'ipotesi basata su livelli e dati ritardati, la decisione resta all'operatore.")
 
 
 def clean_facts(body):

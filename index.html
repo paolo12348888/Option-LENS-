@@ -327,11 +327,11 @@ function briefCard(r,sel,exps,EXP){
    ${META.ai?"":'<div class="mut" style="margin-top:8px">Il commento con Gemini è spento: per attivarlo serve la chiave GEMINI_API_KEY (vedi README).</div>'}
    <div class="say" id="bx_txt">${esc(b.text)}</div>
    <div id="bx_ex">${ex?exHtml(ex):""}</div>
-   <div class="mut" style="margin-top:8px">Il testo di sopra è costruito dall'app con i suoi numeri. Il commento di Gemini, se lo chiedi, parte dagli stessi numeri ma è scritto da un'intelligenza artificiale: può sbagliare, quindi controlla sempre i valori. Sono riferimenti statistici, non previsioni né consigli.</div></div>`;
+   <div class="mut" style="margin-top:8px">Il testo di sopra è costruito dall'app con i suoi numeri, senza previsioni. Il commento di Gemini, se lo chiedi, parte dagli stessi numeri ma è un'ipotesi scritta da un'intelligenza artificiale, con inclinazione, obiettivo e livello che la invalida: può sbagliare, quindi controlla i valori e decidi tu.</div></div>`;
 }
 function exHtml(ex){
   if(ex.error)return `<div class="bad" style="margin-top:10px">${ex.error}</div>`;
-  return `<div style="margin-top:12px;border-top:1px solid var(--line);padding-top:10px"><div class="mut">✨ Commento di Gemini${ex.cached?" (già richiesto poco fa)":""}</div><div class="say" id="bx_extxt">${esc(ex.text)}</div>${SPK()?`<div class="btns"><button id="bx_exsay" class="sec" data-say="1" data-lbl="🔊 Leggi il commento">🔊 Leggi il commento</button></div>`:""}</div>`;
+  return `<div style="margin-top:12px;border-top:1px solid var(--line);padding-top:10px"><div class="mut">✨ Ipotesi di Gemini${ex.cached?" (già richiesto poco fa)":""}</div><div class="say" id="bx_extxt">${esc(ex.text)}</div>${SPK()?`<div class="btns"><button id="bx_exsay" class="sec" data-say="1" data-lbl="🔊 Leggi il commento">🔊 Leggi il commento</button></div>`:""}</div>`;
 }
 function briefWire(r,sel,saved){
   const b=(r.briefs||{})[sel];if(!b)return;
