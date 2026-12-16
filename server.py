@@ -227,21 +227,57 @@ def _gemini_call(model, payload):
         return json.loads(r.read().decode("utf-8"))
 
 
+RETRY_WAIT = 2.0
+_DISC = {"at": 0.0, "flash": None, "lite": None}
+
+
 def _gemini_discover():
-    """Se l'alias non esiste più: sceglie il flash stabile più recente tra i modelli che sanno generare testo."""
+    """Elenca i modelli della chiave e sceglie il Flash e il Flash-Lite stabili più recenti (che sanno generare testo). Risultato tenuto 6 ore."""
+    if time.time() - _DISC["at"] < 6 * 3600 and (_DISC["flash"] or _DISC["lite"]):
+        return _DISC["flash"], _DISC["lite"]
     req = urllib.request.Request(GEMINI_BASE + "models?pageSize=200", headers={"x-goog-api-key": GEMINI_KEY})
     with urllib.request.urlopen(req, timeout=20) as r:
         ms = json.loads(r.read().decode("utf-8")).get("models", [])
-    best = None
+    best = {"flash": None, "lite": None}
     for m in ms:
-        mm = re.fullmatch(r"models/gemini-(\d+(?:\.\d+)?)-flash", m.get("name", ""))
+        mm = re.fullmatch(r"models/gemini-(\d+(?:\.\d+)?)-flash(-lite)?", m.get("name", ""))
         if mm and "generateContent" in (m.get("supportedGenerationMethods") or []):
-            ver = float(mm.group(1))
-            if best is None or ver > best[0]:
-                best = (ver, m["name"][len("models/"):])
-    if not best:
+            kind, ver = ("lite" if mm.group(2) else "flash"), float(mm.group(1))
+            if best[kind] is None or ver > best[kind][0]:
+                best[kind] = (ver, m["name"][len("models/"):])
+    if not (best["flash"] or best["lite"]):
         raise ValueError("Nessun modello Gemini adatto trovato per questa chiave.")
-    return best[1]
+    _DISC.update(at=time.time(), flash=best["flash"] and best["flash"][1], lite=best["lite"] and best["lite"][1])
+    return _DISC["flash"], _DISC["lite"]
+
+
+def _gemini_generate(payload, primary):
+    """Prova il modello scelto; se Google è sovraccarico (500-504) riprova una volta, poi passa ad altri modelli Flash.
+    Per errori di chiave (400/401/403) non insiste. Con GEMINI_MODEL impostato non cambia modello."""
+    queue, tried, last, loaded = [primary], [], None, False
+    while queue:
+        m = queue.pop(0)
+        if m in tried:
+            continue
+        tried.append(m)
+        for attempt in (0, 1):
+            try:
+                return _gemini_call(m, payload)
+            except urllib.error.HTTPError as e:
+                last = e
+                if e.code in (500, 502, 503, 504) and attempt == 0:
+                    time.sleep(RETRY_WAIT)
+                    continue
+                break
+        if last.code in (400, 401, 403):
+            raise last
+        if last.code in (404, 429, 500, 502, 503, 504) and not GEMINI_MODEL and not loaded:
+            loaded = True
+            try:
+                queue += [x for x in _gemini_discover() if x]
+            except Exception:
+                pass
+    raise last
 
 
 def explain(body):
@@ -258,19 +294,15 @@ def explain(body):
                "generationConfig": {"temperature": 0.3, "maxOutputTokens": 2000}}
     model = GEMINI_MODEL if re.fullmatch(r"[A-Za-z0-9.\-]{3,60}", GEMINI_MODEL or "") else "gemini-flash-latest"
     try:
-        try:
-            doc = _gemini_call(model, payload)
-        except urllib.error.HTTPError as e:
-            if e.code == 404 and not GEMINI_MODEL:
-                doc = _gemini_call(_gemini_discover(), payload)
-            else:
-                raise
+        doc = _gemini_generate(payload, model)
     except urllib.error.HTTPError as e:
         if e.code in (400, 401, 403):
             raise ValueError("Gemini ha rifiutato la richiesta (%d): controlla che la chiave GEMINI_API_KEY sia valida e attiva." % e.code)
         if e.code == 429:
-            raise ValueError("Limite di richieste Gemini raggiunto: riprova tra qualche minuto.")
-        raise ValueError("Gemini non risponde ora (errore %d). Riprova tra poco." % e.code)
+            raise ValueError("Limite di richieste Gemini raggiunto (anche con i modelli di riserva): riprova tra qualche minuto.")
+        if e.code == 404:
+            raise ValueError("Modello Gemini non trovato (%s): controlla GEMINI_MODEL." % model)
+        raise ValueError("I server di Gemini sono sovraccarichi o non rispondono (errore %d). Ho riprovato anche con altri modelli: riprova tra qualche minuto." % e.code)
     except (urllib.error.URLError, TimeoutError, OSError) as e:
         raise ValueError("Gemini non raggiungibile: %s" % net_reason(e))
     cand = (doc.get("candidates") or [{}])[0]
