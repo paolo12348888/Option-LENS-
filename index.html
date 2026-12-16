@@ -30,10 +30,11 @@ tr.click{cursor:pointer} .big{font-size:20px;font-weight:700} #err,#serr{color:v
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px} .chip{background:var(--field);border:1px solid var(--line);border-radius:16px;padding:5px 11px;font-size:13px;cursor:pointer}
 .g2{display:grid;grid-template-columns:1fr 1fr;gap:10px} .inl{display:flex;gap:8px;align-items:center} .inl button{width:auto;margin:0;padding:11px 14px}
 svg{width:100%;height:auto;display:block} .age{font-size:12px}
+.btns{display:flex;gap:8px;margin-top:10px} .btns button{margin:0;flex:1;padding:12px 8px;font-size:15px} .say{margin-top:10px;line-height:1.55;font-size:14.5px;word-break:break-word}
 </style>
 </head>
 <body>
-<h1><span>OptionsLens</span><small>v1.4 (cripto) · <a href="#" id="thm" style="color:var(--mut)">tema</a></small></h1>
+<h1><span>OptionsLens</span><small>v1.5 (voce) · <a href="#" id="thm" style="color:var(--mut)">tema</a></small></h1>
 <div class="mut">Cosa fanno le opzioni di un titolo: volumi, premi, muri di open interest, volatilità, attività insolita. Dati CBOE ritardati di circa 15 minuti, ultima sessione disponibile.</div>
 <div class="card" id="pwbox" style="display:none"><label>Password</label><input id="pw" type="password"></div>
 <div class="tabs"><button id="t1" class="on">Analisi</button><button id="t2">Scanner</button><button id="t3">Rotazione</button><button id="t4">Stress</button><button id="t5">Flussi</button></div>
@@ -299,6 +300,54 @@ async function alpFetch(sym,force){
   catch(e){window.__alp[sym]={ok:false,error:"server non raggiungibile",at:Date.now()}}
   if(LAST&&LAST.symbol===sym)show(LAST)
 }
+
+/* voce e commento: "Leggimi" legge il riassunto costruito dall'app, "Spiegami" chiede un commento a Gemini */
+window.__ex=window.__ex||{};
+const SPK=()=>"speechSynthesis" in window&&"SpeechSynthesisUtterance" in window;
+function stopSay(){try{speechSynthesis.cancel()}catch(e){}window.__say=null;document.querySelectorAll("[data-say]").forEach(b=>b.textContent=b.dataset.lbl)}
+function say(text,btn){
+  if(!SPK())return;
+  const was=btn&&window.__say===btn.id;stopSay();if(was)return;
+  const parts=text.replace(/\s+/g," ").match(/[^.!?]+[.!?]*/g)||[text];
+  const v=(speechSynthesis.getVoices()||[]).filter(x=>/^it/i.test(x.lang));
+  window.__say=btn?btn.id:null;if(btn)btn.textContent="■ Ferma";
+  const id=window.__say;
+  setTimeout(()=>{if(window.__say!==id)return;parts.forEach((p,i)=>{const u=new SpeechSynthesisUtterance(p.trim());u.lang="it-IT";if(v[0])u.voice=v.find(x=>x.localService)||v[0];u.rate=1;
+    if(i==parts.length-1)u.onend=u.onerror=()=>{if(window.__say===id)stopSay()};speechSynthesis.speak(u)})},80);
+}
+function esc(s){return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;")}
+function briefCard(r,sel,exps,EXP){
+  const b=(r.briefs||{})[sel];if(!b)return "";
+  const k=r.symbol+"|"+sel,ex=window.__ex[k],can=SPK();
+  const ai=META.ai?`<button id="bx_ai" class="sec" data-lbl="✨ Spiegami">✨ Spiegami</button>`:"";
+  return `<div class="card"><b>Ascolta o fatti spiegare</b>
+   <select id="bx_sel" style="margin-top:8px">${exps.map(e=>{const x=EXP.find(z=>z.exp==e);return `<option value="${e}" ${e==sel?"selected":""}>${e}${x?" · "+x.dte+" gg":""}</option>`}).join("")}</select>
+   <div class="btns">${can?`<button id="bx_say" data-say="1" data-lbl="🔊 Leggimi">🔊 Leggimi</button>`:""}${ai}</div>
+   ${can?"":'<div class="mut" style="margin-top:8px">Questo browser non ha la sintesi vocale: puoi solo leggere il testo.</div>'}
+   ${META.ai?"":'<div class="mut" style="margin-top:8px">Il commento con Gemini è spento: per attivarlo serve la chiave GEMINI_API_KEY (vedi README).</div>'}
+   <div class="say" id="bx_txt">${esc(b.text)}</div>
+   <div id="bx_ex">${ex?exHtml(ex):""}</div>
+   <div class="mut" style="margin-top:8px">Il testo di sopra è costruito dall'app con i suoi numeri. Il commento di Gemini, se lo chiedi, parte dagli stessi numeri ma è scritto da un'intelligenza artificiale: può sbagliare, quindi controlla sempre i valori. Sono riferimenti statistici, non previsioni né consigli.</div></div>`;
+}
+function exHtml(ex){
+  if(ex.error)return `<div class="bad" style="margin-top:10px">${ex.error}</div>`;
+  return `<div style="margin-top:12px;border-top:1px solid var(--line);padding-top:10px"><div class="mut">✨ Commento di Gemini${ex.cached?" (già richiesto poco fa)":""}</div><div class="say" id="bx_extxt">${esc(ex.text)}</div>${SPK()?`<div class="btns"><button id="bx_exsay" class="sec" data-say="1" data-lbl="🔊 Leggi il commento">🔊 Leggi il commento</button></div>`:""}</div>`;
+}
+function briefWire(r,sel,saved){
+  const b=(r.briefs||{})[sel];if(!b)return;
+  const bs=$("bx_sel");if(bs)bs.onchange=()=>{stopSay();window.__exp=bs.value;show(LAST,saved)};
+  const s=$("bx_say");if(s){if(window.__say==="bx_say")s.textContent="■ Ferma";s.onclick=()=>say(b.text,s)}
+  const wireEx=()=>{const e=$("bx_exsay"),t=$("bx_extxt");if(e&&t){if(window.__say==="bx_exsay")e.textContent="■ Ferma";e.onclick=()=>say(t.textContent,e)}};wireEx();
+  const a=$("bx_ai");if(a)a.onclick=async()=>{
+    stopSay();a.disabled=true;a.textContent="Scrivo…";const k=r.symbol+"|"+sel;
+    try{const h=hdrs();h["Content-Type"]="application/json";
+      const j=await (await fetch("/api/explain",{method:"POST",headers:h,body:JSON.stringify({facts:b.facts})})).json();
+      window.__ex[k]=j.ok?{text:j.text,cached:j.cached}:{error:j.error||"errore"}}
+    catch(e){window.__ex[k]={error:"Server non raggiungibile."}}
+    a.disabled=false;a.textContent=a.dataset.lbl;$("bx_ex").innerHTML=exHtml(window.__ex[k]);wireEx();
+    if(window.__ex[k].text){const e=$("bx_exsay");if(e)say(window.__ex[k].text,e)}   // lo legge subito ad alta voce (se il browser lo consente)
+  };
+}
 function show(r,saved){
   LAST=r;
   const c=r.label=="rialzista"?"ok":r.label=="ribassista"?"bad":"warn";
@@ -308,6 +357,7 @@ function show(r,saved){
    <div class="big ${c}">Lettura: ${r.label}</div>
    ${r.why.map(w=>`<div class="mut">• ${w}</div>`).join("")||'<div class="mut">Pochi scambi per trarre una lettura.</div>'}</div>`;
   h+=cryptoCard(r);
+  h+=briefCard(r,sel,exps,(r.expiries||[]));
   if(!r.crypto){h+=pmCard(r);h+=wyCard(r)}
   h+=`<div class="card"><b>Chi sta scambiando cosa</b>
    <div class="row"><span>Volume call / put</span><b>${n0(r.cvol)} / ${n0(r.pvol)}</b></div>
@@ -371,11 +421,12 @@ function show(r,saved){
   const wo=$("wy_open");if(wo)wo.onclick=()=>{$("wy_sym").value=r.symbol;tab(5);wyShow(window.__wy[r.symbol].j)};
   const pa=$("pmalp");if(pa)pa.onclick=()=>{lsset("ol_pm_"+r.symbol,{ref:"",pm:""});alpFetch(r.symbol,true)};
   const pg=$("pmgo");if(pg)pg.onclick=()=>{lsset("ol_pm_"+r.symbol,{ref:$("pmref").value.trim(),pm:$("pmpx").value.trim()});show(LAST,saved)};
+  briefWire(r,sel,saved);
   const es=$("expsel");if(es)es.onchange=()=>{window.__exp=es.value;show(LAST,saved)};
 }
 async function go(sym){
   sym=(sym||$("sym").value).trim().toUpperCase();sym=cryptoSym(sym)||sym;$("sym").value=sym;drawFavs();
-  $("err").textContent="";$("go").disabled=true;$("go").textContent="Scarico…";
+  stopSay();$("err").textContent="";$("go").disabled=true;$("go").textContent="Scarico…";
   try{const r=await api(sym);r.share=(r.call_premium+r.put_premium)>0?100*r.call_premium/(r.call_premium+r.put_premium):50;saveSnap(r);lsset("ol_last_"+sym,r);window.__exp=null;show(r);oiSave(r);vhSave(r);if(!r.crypto){alpFetch(sym);wyAuto(sym)}vcAuto(r)}
   catch(e){$("err").textContent=e.message;const old=ls("ol_last_"+sym,null);if(old){window.__exp=null;show(old,true)}}
   $("go").disabled=false;$("go").textContent="Analizza";

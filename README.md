@@ -13,16 +13,18 @@ Strumento educativo, non consulenza finanziaria.
 - **Scanner**: lista di titoli con lettura e filtri.
 - **Rotazione**: ETF di settore a 1, 5 e 20 sedute rispetto a SPY, con lettura prudente (rotazione o fuga dal rischio).
 - **Flussi**: lettura in stile Wyckoff/VSA su barre giornaliere Alpaca (volume consolidato): climax, assorbimento, spring/upthrust, segni di forza e debolezza, flusso A/D, forza relativa su SPY, fase e confidenza. Compare anche come riquadro nell'Analisi. È una stima dal comportamento di prezzo e volume, non vede i fondi.
+- **Ascolta o fatti spiegare** (nell'Analisi, sotto la Lettura): per la scadenza scelta, **Leggimi** legge ad alta voce un riassunto costruito dall'app con i suoi numeri (prezzo, movimento atteso, prima e seconda deviazione standard, put wall, call wall, max pain, zero gamma, gamma netta, lettura dei flussi); funziona anche offline e non usa nessuna intelligenza artificiale. **Spiegami** (solo se c'è `GEMINI_API_KEY`) manda a Gemini gli stessi numeri e mostra un commento scritto, che poi legge a voce. Gemini riceve solo valori numerici controllati dal server, mai testo libero; le regole che gli diamo vietano segnali operativi e previsioni, ma può comunque sbagliare, quindi i numeri dell'app restano la fonte.
 - **Stress**: simula un crollo e il ribilanciamento con coperture (bear put spread, put ratio backspread, delta hedge), con leva e prezzo di carico. Prezzi teorici Black-Scholes, nessun ordine reale.
 
 ## Render
 Web Service, Build Command `echo ok`, Start Command `python server.py`. Variabili d'ambiente:
 - `ALPACA_KEY_ID`, `ALPACA_SECRET_KEY` (facoltative: senza, pre-apertura, rotazione e data di acquisto dello Stress non sono disponibili). Non scriverle mai nei file.
+- `GEMINI_API_KEY` (facoltativa: attiva il pulsante Spiegami; chiave gratuita da Google AI Studio, con limiti di richieste decisi da Google). `GEMINI_MODEL` (facoltativa: di norma l'app usa l'alias `gemini-flash-latest`; se un giorno non esistesse più, sceglie da sola il Flash stabile più recente).
 - `APP_PASSWORD` (facoltativa), `ALPACA_FEED` (predefinito `sip`; `iex` = solo borsa IEX).
 
 ## Prova offline e test
 `DEMO_DATA=1 python server.py`
-`python test_opt.py && python test_server.py && python test_ext.py && python test_wy.py`
+`python test_opt.py && python test_server.py && python test_ext.py && python test_wy.py && python test_ai.py`
 
 ## Limiti
 Il CBOE non dà il mercato notturno e non dice chi compra o vende: la "lettura" è un indizio sui volumi, non sulle intenzioni dei grandi operatori. L'open interest si aggiorna una volta al giorno.

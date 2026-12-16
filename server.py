@@ -165,6 +165,110 @@ def analyse_doc(sym, doc):
     return res
 
 
+# ---------- Commento a parole con Gemini (facoltativo): la chiave sta solo nelle variabili d'ambiente ----------
+GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "")
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "")          # vuoto = alias "gemini-flash-latest" (il nome dei modelli cambia spesso)
+GEMINI_BASE = os.environ.get("GEMINI_BASE", "https://generativelanguage.googleapis.com/v1beta/")
+EXPLAIN_CACHE = {}
+EXPLAIN_SYSTEM = (
+    "Sei un assistente che commenta dati di opzioni GIÀ CALCOLATI da un'app. Regole: "
+    "1) usa solo i numeri forniti, non inventarne e non fare calcoli nuovi oltre a semplici confronti; "
+    "2) non dare segnali operativi, non dire di comprare o vendere e non prevedere il prezzo; "
+    "3) spiega cosa indicano i livelli (put wall, call wall, max pain, zero gamma, prima e seconda deviazione standard) e dove si trova il prezzo rispetto a essi; "
+    "4) se un livello è molto lontano dal prezzo (oltre la seconda deviazione standard) dì che conta poco a breve; "
+    "5) parla della tendenza solo come lettura dei flussi, senza promettere una direzione; "
+    "6) se manca un dato, dillo invece di supporlo; "
+    "7) rispondi in italiano, in prosa semplice, senza elenchi, senza markdown e senza asterischi, al massimo 130 parole, adatto a essere letto ad alta voce; "
+    "8) chiudi ricordando in poche parole che sono riferimenti statistici su dati ritardati e non consigli di investimento.")
+
+
+def clean_facts(body):
+    """Tiene solo i campi attesi, con tipo e forma controllati: nulla di libero arriva al modello."""
+    f = body.get("facts") if isinstance(body, dict) else None
+    if not isinstance(f, dict):
+        raise ValueError("Dati mancanti.")
+    out = {}
+    for k in opt.BRIEF_NUM:
+        v = f.get(k)
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
+            out[k] = v
+    for k, pat in opt.BRIEF_STR.items():
+        v = f.get(k)
+        if isinstance(v, str) and re.fullmatch(pat, v):
+            out[k] = v
+    if isinstance(f.get("crypto"), bool):
+        out["crypto"] = f["crypto"]
+    if "spot" not in out or "scadenza" not in out:
+        raise ValueError("Dati incompleti.")
+    return out
+
+
+def _gemini_call(model, payload):
+    req = urllib.request.Request(GEMINI_BASE + "models/%s:generateContent" % model, data=json.dumps(payload).encode("utf-8"),
+                                 headers={"Content-Type": "application/json", "x-goog-api-key": GEMINI_KEY})
+    with urllib.request.urlopen(req, timeout=40) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def _gemini_discover():
+    """Se l'alias non esiste più: sceglie il flash stabile più recente tra i modelli che sanno generare testo."""
+    req = urllib.request.Request(GEMINI_BASE + "models?pageSize=200", headers={"x-goog-api-key": GEMINI_KEY})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        ms = json.loads(r.read().decode("utf-8")).get("models", [])
+    best = None
+    for m in ms:
+        mm = re.fullmatch(r"models/gemini-(\d+(?:\.\d+)?)-flash", m.get("name", ""))
+        if mm and "generateContent" in (m.get("supportedGenerationMethods") or []):
+            ver = float(mm.group(1))
+            if best is None or ver > best[0]:
+                best = (ver, m["name"][len("models/"):])
+    if not best:
+        raise ValueError("Nessun modello Gemini adatto trovato per questa chiave.")
+    return best[1]
+
+
+def explain(body):
+    if not GEMINI_KEY:
+        raise ValueError("Gemini non è attivo: manca la variabile GEMINI_API_KEY.")
+    facts = clean_facts(body)
+    key = json.dumps(facts, sort_keys=True)
+    with CLOCK:
+        hit = EXPLAIN_CACHE.get(key)
+        if hit and time.time() - hit[0] < 600:
+            return {"text": hit[1], "cached": True}
+    payload = {"systemInstruction": {"parts": [{"text": EXPLAIN_SYSTEM}]},
+               "contents": [{"role": "user", "parts": [{"text": "Dati calcolati dall'app (JSON). Scrivi il commento:\n" + key}]}],
+               "generationConfig": {"temperature": 0.3, "maxOutputTokens": 2000}}
+    model = GEMINI_MODEL if re.fullmatch(r"[A-Za-z0-9.\-]{3,60}", GEMINI_MODEL or "") else "gemini-flash-latest"
+    try:
+        try:
+            doc = _gemini_call(model, payload)
+        except urllib.error.HTTPError as e:
+            if e.code == 404 and not GEMINI_MODEL:
+                doc = _gemini_call(_gemini_discover(), payload)
+            else:
+                raise
+    except urllib.error.HTTPError as e:
+        if e.code in (400, 401, 403):
+            raise ValueError("Gemini ha rifiutato la richiesta (%d): controlla che la chiave GEMINI_API_KEY sia valida e attiva." % e.code)
+        if e.code == 429:
+            raise ValueError("Limite di richieste Gemini raggiunto: riprova tra qualche minuto.")
+        raise ValueError("Gemini non risponde ora (errore %d). Riprova tra poco." % e.code)
+    except (urllib.error.URLError, TimeoutError, OSError):
+        raise ValueError("Gemini non raggiungibile: serve la connessione a internet.")
+    cand = (doc.get("candidates") or [{}])[0]
+    text = " ".join(p.get("text", "") for p in (cand.get("content") or {}).get("parts", []) if isinstance(p, dict) and not p.get("thought")).strip()
+    text = re.sub(r"[*#`_]+", "", text)
+    text = re.sub(r"\s*\n\s*", " ", text).strip()
+    if not text:
+        raise ValueError("Gemini non ha prodotto un testo (%s). Riprova." % (cand.get("finishReason") or "risposta vuota"))
+    with CLOCK:
+        if len(EXPLAIN_CACHE) > 200:
+            EXPLAIN_CACHE.clear()
+        EXPLAIN_CACHE[key] = (time.time(), text)
+    return {"text": text, "cached": False}
+
+
 # ---------- Alpaca: prezzo pre-market / after-hours (chiavi nelle variabili d'ambiente di Render) ----------
 ALPACA_ID = os.environ.get("ALPACA_KEY_ID", "")
 ALPACA_SECRET = os.environ.get("ALPACA_SECRET_KEY", "")
@@ -669,6 +773,20 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         """Modalità telefono: la pagina scarica la catena dalla CBOE col tuo telefono e la manda qui per l'analisi."""
         path, _, qs = self.path.partition("?")
+        if path == "/api/explain":
+            if PASSWORD and self.headers.get("X-Pass", "") != PASSWORD:
+                return self.send(401, json.dumps({"error": "Password errata."}))
+            if too_many(self.ip()):
+                return self.send(429, json.dumps({"error": "Troppe richieste: aspetta un minuto."}))
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+                if n > 8000:
+                    raise ValueError("Richiesta troppo grande.")
+                return self.send(200, json.dumps(dict(explain(json.loads(self.rfile.read(n).decode("utf-8"))), ok=True)))
+            except ValueError as e:
+                return self.send(200, json.dumps({"ok": False, "error": str(e)}))
+            except Exception as e:
+                return self.send(200, json.dumps({"ok": False, "error": "Errore interno: %s" % type(e).__name__}))
         if path != "/api/analyse":
             return self.send(404, json.dumps({"error": "non trovato"}))
         if PASSWORD and self.headers.get("X-Pass", "") != PASSWORD:
@@ -700,7 +818,7 @@ class H(BaseHTTPRequestHandler):
         if path == "/health":
             return self.send(200, "ok", "text/plain")
         if path == "/api/meta":
-            return self.send(200, json.dumps({"needs_password": bool(PASSWORD), "list": DEFAULT_LIST, "demo": DEMO, "ext": bool(DEMO or (ALPACA_ID and ALPACA_SECRET))}))
+            return self.send(200, json.dumps({"needs_password": bool(PASSWORD), "list": DEFAULT_LIST, "demo": DEMO, "ext": bool(DEMO or (ALPACA_ID and ALPACA_SECRET)), "ai": bool(GEMINI_KEY)}))
         if path == "/api/chain":
             if PASSWORD and self.headers.get("X-Pass", "") != PASSWORD:
                 return self.send(401, json.dumps({"error": "Password errata."}))

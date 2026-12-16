@@ -198,6 +198,133 @@ def ratio(a, b):
     return None if b == 0 else round(a / b, 2)
 
 
+# ---------- Riassunto a parole (voce e Gemini): solo i numeri già calcolati, niente previsioni ----------
+_MESI = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre"]
+
+
+def _it(x, d=2):
+    """Numero all'italiana (virgola decimale, spazio ogni 3 cifre); senza decimali sopra 20000 e sui valori interi."""
+    if x is None:
+        return "n/d"
+    if abs(x) >= 20000:
+        d = 0
+    s = ("%.*f" % (d, x))
+    if "." in s:
+        s = s.rstrip("0").rstrip(".")
+    neg = s.startswith("-")
+    ip, _, fp = s.lstrip("-").partition(".")
+    ip = "{:,}".format(int(ip)).replace(",", ".") if len(ip) > 4 else ip
+    return ("-" if neg else "") + ip + ("," + fp if fp else "")
+
+
+def _data_it(iso):
+    try:
+        d = datetime.date.fromisoformat(iso)
+        return "%d %s %d" % (d.day, _MESI[d.month - 1], d.year)
+    except Exception:
+        return iso
+
+
+def _dist_it(level, spot):
+    if level is None or not spot:
+        return ""
+    p = 100.0 * (level / spot - 1)
+    if abs(p) < 0.05:
+        return "praticamente sul prezzo"
+    return "%s%% %s il prezzo" % (_it(abs(p), 1), "sopra" if p > 0 else "sotto")
+
+
+BRIEF_NUM = ("spot", "giorni", "iv_atm_pct", "movimento_atteso_pct", "sd1_basso", "sd1_alto", "sd2_basso", "sd2_alto", "put_wall", "call_wall",
+             "put_wall_distanza_pct", "call_wall_distanza_pct", "put_wall_dentro_1sd", "call_wall_dentro_1sd", "strike_piu_put_aperte", "put_aperte_li",
+             "strike_piu_call_aperte", "call_aperte_li", "max_pain", "zero_gamma", "gex_netto_mln", "put_call_volumi", "put_call_volumi_tutta_catena",
+             "skew_25d_punti")
+BRIEF_STR = {"symbol": r"[A-Z0-9.\-^]{1,10}", "data_dati": r"\d{4}-\d{2}-\d{2}", "scadenza": r"\d{4}-\d{2}-\d{2}",
+             "lettura_flussi_catena": r"(rialzista|ribassista|neutro / misto)"}
+
+
+def make_brief(symbol, spot, trade_date, crypto, p, label, skew=None, pc_all=None):
+    """Riassunto parlato di una scadenza. Restituisce {'text': ..., 'facts': {...}}.
+    'facts' contiene solo numeri e poche etichette: è ciò che viene mandato a Gemini (mai il testo libero di terzi)."""
+    nome = {"BTC": "Bitcoin", "ETH": "Ethereum"}.get(symbol, symbol)
+    unit = " " + symbol if crypto else " contratti"
+    dte = p["dte"]
+    when = "scade oggi" if dte <= 0 else "scade domani" if dte == 1 else "scade tra %d giorni" % dte
+    cv, pv = p.get("cvol") or 0, p.get("pvol") or 0
+    pcv = round(pv / cv, 2) if cv else None
+    pw, cw, mp, zg = p.get("put_wall"), p.get("call_wall"), p.get("max_pain"), p.get("zero_gamma")
+    facts = {"symbol": symbol, "crypto": bool(crypto), "spot": round(spot, 2), "data_dati": str(trade_date), "scadenza": p["exp"], "giorni": dte,
+             "iv_atm_pct": p.get("atm_iv"), "movimento_atteso_pct": p.get("move_pct"),
+             "sd1_basso": p.get("sd1_dn"), "sd1_alto": p.get("sd1_up"), "sd2_basso": p.get("sd2_dn"), "sd2_alto": p.get("sd2_up"),
+             "put_wall": pw, "call_wall": cw, "put_wall_distanza_pct": None if pw is None else round(100 * (pw / spot - 1), 1),
+             "call_wall_distanza_pct": None if cw is None else round(100 * (cw / spot - 1), 1),
+             "put_wall_dentro_1sd": p.get("put_wall_in"), "call_wall_dentro_1sd": p.get("call_wall_in"),
+             "strike_piu_put_aperte": (p.get("put_oi_top") or {}).get("k"), "put_aperte_li": (p.get("put_oi_top") or {}).get("oi"),
+             "strike_piu_call_aperte": (p.get("call_oi_top") or {}).get("k"), "call_aperte_li": (p.get("call_oi_top") or {}).get("oi"),
+             "max_pain": mp, "zero_gamma": zg, "gex_netto_mln": p.get("gex_net"),
+             "put_call_volumi": pcv, "put_call_volumi_tutta_catena": pc_all, "skew_25d_punti": skew, "lettura_flussi_catena": label}
+    ty = str(trade_date)[:4]
+    ed = _data_it(p["exp"])
+    if ed.endswith(" " + ty):
+        ed = ed[:-5]
+    t = ["%s, prezzo %s dollari, dati del %s." % (nome, _it(spot), _data_it(str(trade_date))),
+         "Scadenza del %s, %s." % (ed, when)]
+    if p.get("move_pct") is not None:
+        t.append("Il mercato prezza un movimento di circa più o meno %s%%%s." % (
+            _it(p["move_pct"], 1), (", con volatilità implicita al %s%%" % _it(p["atm_iv"], 1)) if p.get("atm_iv") else ""))
+    if p.get("sd1_dn") is not None:
+        t.append("Prima deviazione standard da %s a %s, circa 68 casi su 100. Seconda da %s a %s, circa 95 su 100, se la volatilità implicita è giusta." % (
+            _it(p["sd1_dn"]), _it(p["sd1_up"]), _it(p["sd2_dn"]), _it(p["sd2_up"])))
+    def _lv(nome_lv, v):
+        if v is None:
+            return "Non c'è un %s chiaro." % nome_lv
+        d = _dist_it(v, spot)
+        return "%s a %s%s." % (nome_lv.capitalize(), _it(v), (", " + d) if d else "")
+    t.append(_lv("put wall", pw))
+    t.append(_lv("call wall", cw))
+    if pw is not None and cw is not None and cw > pw:
+        tol = 0.001 * spot
+        if abs(spot - cw) <= tol:
+            t.append("Il prezzo è proprio sul call wall.")
+        elif abs(spot - pw) <= tol:
+            t.append("Il prezzo è proprio sul put wall.")
+        elif spot > cw:
+            t.append("Il prezzo è già sopra il call wall.")
+        elif spot < pw:
+            t.append("Il prezzo è già sotto il put wall.")
+        else:
+            dc, dp = cw - spot, spot - pw
+            t.append("Il prezzo è tra i due muri, %s." % (
+                "più vicino al call wall" if dc < dp else "più vicino al put wall" if dc > dp else "esattamente a metà"))
+    inn = []
+    if p.get("put_wall_in") is not None and p.get("put_wall_in") != pw:
+        inn.append("il put wall è a %s" % _it(p["put_wall_in"]))
+    if p.get("call_wall_in") is not None and p.get("call_wall_in") != cw:
+        inn.append("il call wall è a %s" % _it(p["call_wall_in"]))
+    if inn:
+        t.append("Dentro la prima deviazione standard " + " e ".join(inn) + ".")
+    po, co = p.get("put_oi_top"), p.get("call_oi_top")
+    if po and co:
+        t.append("Più contratti aperti: put a %s (%s%s), call a %s (%s%s)." % (
+            _it(po["k"]), _it(po["oi"], 0), unit, _it(co["k"]), _it(co["oi"], 0), unit))
+    if mp is not None:
+        t.append("Max pain a %s." % _it(mp))
+    if zg is not None:
+        t.append("Zero gamma a %s, %s." % (_it(zg), _dist_it(zg, spot)))
+    else:
+        t.append("Zero gamma non individuato entro il 15%% dal prezzo.")
+    g = p.get("gex_net")
+    if g is not None and g != 0:
+        t.append("Gamma netta %s: %s." % (
+            "positiva" if g > 0 else "negativa",
+            "di solito le coperture frenano i movimenti" if g > 0 else "le coperture possono amplificare i movimenti"))
+    if pcv is not None and cv + pv >= 100:
+        t.append("Rapporto put call sui volumi di questa scadenza: %s." % _it(pcv))
+    if label:
+        t.append("Lettura dei flussi sull'intera catena: %s." % label.replace(" / ", " o "))
+    t.append("Sono riferimenti statistici su dati ritardati, non previsioni né consigli di investimento.")
+    return {"text": " ".join(t), "facts": {k: v for k, v in facts.items() if v is not None}}
+
+
 def analyse(doc, symbol, today=None):
     crypto = bool(doc.get("deribit"))
     ppy = 365.0 if crypto else 252.0              # giorni di negoziazione in un anno: le cripto scambiano sempre
@@ -312,6 +439,7 @@ def analyse(doc, symbol, today=None):
         if skew > 8: score -= 1; why.append("le put costano molto più delle call (skew %+.1f punti): cautela" % skew)
         elif skew < 2: score += 1; why.append("skew basso (%+.1f): poca paura di ribassi" % skew)
     label = "rialzista" if score >= 2 else "ribassista" if score <= -2 else "neutro / misto"
+    briefs = {p["exp"]: make_brief(symbol, spot, trade_date, crypto, p, label, skew, pcv) for p in per}
     # --- Modalità intraday: solo gli strike vicini al prezzo, scadenze entro 7 giorni (max 5) ---
     intraday = None
     # IV per la deviazione di un giorno: prima scadenza con almeno 3 giorni, perché la IV delle scadenze di oggi/domani è gonfiata
@@ -346,7 +474,7 @@ def analyse(doc, symbol, today=None):
             "call_premium": round(cprem), "put_premium": round(pprem),
             "expiries": per, "totals": totals, "intraday": intraday, "near_exp": near.isoformat(),
             "wall_calls": [{"k": c["k"], "oi": c["oi"]} for c in wall_c], "wall_puts": [{"k": c["k"], "oi": c["oi"]} for c in wall_p],
-            "crypto": crypto, "mult": 1 if crypto else 100, "volctx": vol_context(cs, spot, asof, iv_front), "unusual": unusual, "unusual_count": len(un), "by_exp": by_exp, "skew": skew, "gex": round(gex / 1e6, 1), "score": score, "label": label, "why": why,
+            "crypto": crypto, "mult": 1 if crypto else 100, "volctx": vol_context(cs, spot, asof, iv_front), "unusual": unusual, "unusual_count": len(un), "by_exp": by_exp, "briefs": briefs, "skew": skew, "gex": round(gex / 1e6, 1), "score": score, "label": label, "why": why,
             "contracts": len(cs)}
 
 
