@@ -24,7 +24,7 @@ Web Service, Build Command `echo ok`, Start Command `python server.py`. Variabil
 - `APP_PASSWORD` (facoltativa), `ALPACA_FEED` (predefinito `sip`; `iex` = solo borsa IEX).
 
 ## Se Gemini non risponde
-`python server.py --aitest` (con le variabili d'ambiente caricate) mostra se il telefono raggiunge Google, con tempi e famiglia di indirizzi (IPv4/IPv6), senza stampare la chiave. L'app prova prima gli indirizzi IPv4 di Google, perché su molte reti mobili l'IPv6 non risponde.
+`python server.py --aitest` (con le variabili d'ambiente caricate) mostra se il telefono raggiunge Google, con tempi e famiglia di indirizzi (IPv4/IPv6), senza stampare la chiave. Il commento viene chiesto in gara a due modelli (prima il Flash-Lite, più veloce; se non risponde entro 8 secondi parte anche il Flash) e vince la prima risposta, perché a volte i modelli più grandi impiegano 20 secondi anche per una frase. L'app prova prima gli indirizzi IPv4 di Google, perché su molte reti mobili l'IPv6 non risponde.
 
 ## Prova offline e test
 `DEMO_DATA=1 python server.py`

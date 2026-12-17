@@ -220,7 +220,8 @@ def net_reason(e):
     return "%s: %s" % (type(r).__name__, str(r)[:120])
 
 
-GEMINI_TIMEOUT = 25      # secondi di attesa per ogni tentativo di testo: oltre, si passa a un modello più leggero
+GEMINI_TIMEOUT = 40      # secondi massimi per una singola richiesta di testo
+HEDGE_AFTER = 8.0        # se il primo modello non risponde entro questo tempo, parte in parallelo il successivo
 
 
 def _gemini_call(model, payload, timeout=None):
@@ -230,16 +231,23 @@ def _gemini_call(model, payload, timeout=None):
         return json.loads(r.read().decode("utf-8"))
 
 
+THINK_OFF = ({"thinkingBudget": 0}, {"thinkingLevel": "minimal"}, None)       # i modelli vecchi usano il budget, quelli nuovi il livello
+
+
 def _gemini_post(model, payload):
-    """Testo: prima senza 'ragionamento' (i modelli recenti ci mettono decine di secondi); se il modello non lo accetta (400) riprova com'era."""
-    p = json.loads(json.dumps(payload))
-    p.setdefault("generationConfig", {})["thinkingConfig"] = {"thinkingBudget": 0}
-    try:
-        return _gemini_call(model, p)
-    except urllib.error.HTTPError as e:
-        if e.code == 400:
-            return _gemini_call(model, payload)
-        raise
+    """Testo senza 'ragionamento' lungo. Ogni famiglia di modelli accetta una sintassi diversa: se risponde 400 prova la successiva, poi nessuna."""
+    last = None
+    for think in THINK_OFF:
+        p = json.loads(json.dumps(payload))
+        if think is not None:
+            p.setdefault("generationConfig", {})["thinkingConfig"] = think
+        try:
+            return _gemini_call(model, p)
+        except urllib.error.HTTPError as e:
+            if e.code != 400:
+                raise
+            last = e
+    raise last
 
 
 RETRY_WAIT = 2.0
@@ -266,44 +274,58 @@ def _gemini_discover():
     return _DISC["flash"], _DISC["lite"]
 
 
-def _is_timeout(e):
-    r = getattr(e, "reason", e)
-    return isinstance(r, (socket.timeout, TimeoutError))
+def _gemini_attempts(m, payload):
+    for attempt in (0, 1):
+        try:
+            return _gemini_post(m, payload)
+        except urllib.error.HTTPError as e:
+            if e.code in (500, 502, 503, 504) and attempt == 0:
+                time.sleep(RETRY_WAIT)
+                continue
+            raise
 
 
 def _gemini_generate(payload, primary):
-    """Prova il modello scelto. Se Google è sovraccarico (500-504) riprova una volta; se non risponde in tempo o è sovraccarico/limitato,
-    passa a un modello più leggero e poi agli altri Flash. Per errori di chiave (401/403) non insiste. Con GEMINI_MODEL impostato non cambia modello."""
-    queue, tried, last, loaded = [primary], [], None, False
-    while queue:
-        m = queue.pop(0)
-        if m in tried:
+    """Chiede il commento a più modelli 'in gara': parte prima il modello leggero (Flash-Lite), che di solito risponde in pochi secondi;
+    se non risponde entro HEDGE_AFTER secondi, o fallisce, parte anche il successivo. Vince la prima risposta valida.
+    Con GEMINI_MODEL impostato usa solo quel modello. Con chiave rifiutata (401/403) si ferma subito."""
+    import queue
+    cands = [primary]
+    if not GEMINI_MODEL:
+        try:
+            flash, lite = _gemini_discover()
+            cands = [x for x in (lite, primary, flash) if x]
+        except Exception:
+            pass
+    cands = list(dict.fromkeys(cands))
+    q, st = queue.Queue(), {"i": 0, "pending": 0}
+
+    def worker(m):
+        try:
+            q.put(("ok", _gemini_attempts(m, payload)))
+        except BaseException as e:
+            q.put(("err", e))
+
+    def launch():
+        threading.Thread(target=worker, args=(cands[st["i"]],), daemon=True).start()
+        st["i"] += 1; st["pending"] += 1
+
+    launch()
+    last = None
+    while st["pending"]:
+        try:
+            kind, val = q.get(timeout=HEDGE_AFTER if st["i"] < len(cands) else None)
+        except queue.Empty:
+            launch()
             continue
-        tried.append(m)
-        for attempt in (0, 1):
-            try:
-                return _gemini_post(m, payload)
-            except urllib.error.HTTPError as e:
-                last = e
-                if e.code in (500, 502, 503, 504) and attempt == 0:
-                    time.sleep(RETRY_WAIT)
-                    continue
-                break
-            except (urllib.error.URLError, TimeoutError, OSError) as e:
-                if not _is_timeout(e):
-                    raise
-                last = e
-                break
-        code = getattr(last, "code", None)
-        if code in (400, 401, 403):
-            raise last
-        if (code is None or code in (404, 429, 500, 502, 503, 504)) and not GEMINI_MODEL and not loaded:
-            loaded = True
-            try:
-                flash, lite = _gemini_discover()
-                queue += [x for x in (lite, flash) if x]       # prima il leggero: risponde in pochi secondi
-            except Exception:
-                pass
+        st["pending"] -= 1
+        if kind == "ok":
+            return val
+        last = val
+        if getattr(val, "code", None) in (401, 403):
+            raise val
+        if st["i"] < len(cands):
+            launch()
     raise last
 
 
