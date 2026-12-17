@@ -499,7 +499,7 @@ def speak(body):
         hit = TTS_CACHE.get(key)
         if hit and time.time() - hit[0] < 3600:
             return hit[1]
-    payload = {"contents": [{"parts": [{"text": "Leggi in italiano, con voce chiara e tono calmo e naturale: " + text}]}],
+    payload = {"contents": [{"parts": [{"text": text}]}],
                "generationConfig": {"responseModalities": ["AUDIO"],
                                     "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}}}}
     try:
