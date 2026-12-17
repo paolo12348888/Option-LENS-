@@ -74,7 +74,7 @@ class Facts(unittest.TestCase):
 
 
 class Fake(http.server.BaseHTTPRequestHandler):
-    calls = []; mode = "ok"; models = []
+    calls = []; mode = "ok"; models = []; tts = "ok"
 
     def log_message(self, *a): pass
 
@@ -85,9 +85,20 @@ class Fake(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers.get("Content-Length", "0")); body = json.loads(self.rfile.read(n))
         Fake.calls.append(("POST", self.path, self.headers.get("x-goog-api-key"), body))
+        if "tts" in self.path:
+            import base64
+            tm = Fake.tts
+            if tm in ("403", "429", "500"): return self._j(int(tm), {"error": {}})
+            if tm == "503first" and "3-flash-tts:" in self.path: return self._j(503, {"error": {}})
+            if tm == "noaudio": return self._j(200, {"candidates": [{"content": {"parts": [{"text": "solo testo"}]}}]})
+            pcm = b"\x01\x00" * 2400
+            return self._j(200, {"candidates": [{"content": {"parts": [{"inlineData": {"mimeType": "audio/L16;codec=pcm;rate=24000", "data": base64.b64encode(pcm).decode()}}]}}]})
         m = Fake.mode
         if m == "404" and "latest" in self.path: return self._j(404, {"error": {}})
         if m in ("400", "403", "429", "500"): return self._j(int(m), {"error": {}})
+        if m == "503all": return self._j(503, {"error": {}})
+        if m == "503first" and ("latest" in self.path or "gemini-3-flash:" in self.path): return self._j(503, {"error": {}})
+        if m == "503once" and sum(1 for c in Fake.calls if c[0] == "POST") == 1: return self._j(503, {"error": {}})
         if m == "empty": return self._j(200, {"candidates": [{"finishReason": "MAX_TOKENS", "content": {"parts": [{"text": ""}]}}]})
         self._j(200, {"candidates": [{"content": {"parts": [{"text": "pensiero", "thought": True}, {"text": "**Il prezzo** è tra i muri.\n\nLivelli: put wall 90, call wall 110. Non sono consigli."}]}}]})
 
@@ -101,19 +112,22 @@ class Explain(unittest.TestCase):
     def setUpClass(cls):
         cls.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fake)
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.app = server.ThreadingHTTPServer(("127.0.0.1", 0), server.H)
+        threading.Thread(target=cls.app.serve_forever, daemon=True).start()
 
     @classmethod
     def tearDownClass(cls):
-        cls.srv.shutdown()
+        cls.srv.shutdown(); cls.app.shutdown()
 
     def setUp(self):
-        self.o = (server.GEMINI_KEY, server.GEMINI_MODEL, server.GEMINI_BASE)
-        server.GEMINI_KEY = "k-test"; server.GEMINI_MODEL = ""; server.GEMINI_BASE = "http://127.0.0.1:%d/v1beta/" % self.srv.server_port
+        self.o = (server.GEMINI_KEY, server.GEMINI_MODEL, server.GEMINI_BASE, server.GEMINI_TTS_MODEL, server.GEMINI_VOICE)
+        server.GEMINI_TTS_MODEL = ""; server.GEMINI_VOICE = "Kore"; server.TTS_CACHE.clear(); server._TTSD.update(at=0.0, list=[]); Fake.tts = "ok"
+        server.GEMINI_KEY = "k-test"; server.GEMINI_MODEL = ""; server.RETRY_WAIT = 0; server._DISC.update(at=0.0, flash=None, lite=None); server.GEMINI_BASE = "http://127.0.0.1:%d/v1beta/" % self.srv.server_port
         server.EXPLAIN_CACHE.clear(); Fake.calls = []; Fake.mode = "ok"; Fake.models = []
         self.b = {"facts": {"spot": 100.0, "scadenza": "2026-12-25", "symbol": "NVDA", "put_wall": 90.0, "call_wall": 110.0}}
 
     def tearDown(self):
-        server.GEMINI_KEY, server.GEMINI_MODEL, server.GEMINI_BASE = self.o
+        server.GEMINI_KEY, server.GEMINI_MODEL, server.GEMINI_BASE, server.GEMINI_TTS_MODEL, server.GEMINI_VOICE = self.o
 
     def test_no_key(self):
         server.GEMINI_KEY = ""
@@ -155,9 +169,113 @@ class Explain(unittest.TestCase):
         self.assertIn("models/gemini-3-flash:generateContent", Fake.calls[-1][1])
 
     def test_http_errors_are_explained(self):
-        for code, word in (("400", "chiave"), ("403", "chiave"), ("429", "Limite"), ("500", "non risponde")):
+        for code, word in (("400", "chiave"), ("403", "chiave"), ("429", "Limite"), ("500", "sovraccarichi")):
             Fake.mode = code; server.EXPLAIN_CACHE.clear()
             with self.assertRaisesRegex(ValueError, word): server.explain(self.b)
+
+    def test_overload_retries_same_model_first(self):
+        Fake.mode = "503once"
+        r = server.explain(self.b)
+        posts = [c for c in Fake.calls if c[0] == "POST"]
+        self.assertEqual(len(posts), 2); self.assertEqual(posts[0][1], posts[1][1]); self.assertIn("Livelli", r["text"])
+
+    def test_overload_falls_back_to_other_models(self):
+        Fake.mode = "503first"
+        Fake.models = [{"name": "models/gemini-3-flash", "supportedGenerationMethods": ["generateContent"]},
+                       {"name": "models/gemini-3-flash-lite", "supportedGenerationMethods": ["generateContent"]}]
+        r = server.explain(self.b)
+        paths = [c[1] for c in Fake.calls if c[0] == "POST"]
+        self.assertTrue(any("gemini-3-flash-lite:" in p for p in paths), paths); self.assertTrue(r["text"])
+
+    def test_overload_everywhere_gives_clear_message(self):
+        Fake.mode = "503all"
+        Fake.models = [{"name": "models/gemini-3-flash", "supportedGenerationMethods": ["generateContent"]}]
+        with self.assertRaisesRegex(ValueError, "sovraccarichi.*503"): server.explain(self.b)
+
+    def test_pinned_model_is_not_swapped(self):
+        server.GEMINI_MODEL = "gemini-9-flash"; Fake.mode = "503all"; Fake.models = [{"name": "models/gemini-3-flash", "supportedGenerationMethods": ["generateContent"]}]
+        with self.assertRaises(ValueError): server.explain(self.b)
+        self.assertTrue(all("gemini-9-flash:" in c[1] for c in Fake.calls if c[0] == "POST"))
+        self.assertFalse(any(c[0] == "GET" for c in Fake.calls))
+
+    def test_bad_key_does_not_try_other_models(self):
+        Fake.mode = "403"
+        with self.assertRaisesRegex(ValueError, "chiave"): server.explain(self.b)
+        self.assertEqual(len([c for c in Fake.calls if c[0] == "POST"]), 1)
+
+    # ---- voce di Gemini ----
+    TTS = staticmethod(lambda n, m=("generateContent",): {"name": "models/" + n, "supportedGenerationMethods": list(m)})
+    TEXT = "NVDA, prezzo 123,64 dollari. Put wall a 120, call wall a 125. Sono riferimenti statistici."
+
+    def test_wav_from_pcm(self):
+        import io, wave
+        w = wave.open(io.BytesIO(server.wav_from_pcm(b"\x00\x00" * 100, 24000)))
+        self.assertEqual((w.getnchannels(), w.getsampwidth(), w.getframerate(), w.getnframes()), (1, 2, 24000, 100))
+
+    def test_speak_ok_and_request_shape(self):
+        Fake.models = [self.TTS("gemini-3-flash-tts")]
+        wav = server.speak({"text": self.TEXT})
+        self.assertEqual(wav[:4], b"RIFF"); self.assertEqual(wav[8:12], b"WAVE")
+        post = [c for c in Fake.calls if c[0] == "POST"][0]
+        self.assertEqual(post[2], "k-test"); self.assertNotIn("k-test", post[1])
+        g = post[3]["generationConfig"]
+        self.assertEqual(g["responseModalities"], ["AUDIO"]); self.assertEqual(g["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"], "Kore")
+        self.assertIn("Put wall a 120", post[3]["contents"][0]["parts"][0]["text"])
+
+    def test_tts_model_choice_prefers_newest_then_stable(self):
+        Fake.models = [self.TTS("gemini-2.5-flash-preview-tts"), self.TTS("gemini-3-flash-preview-tts"), self.TTS("gemini-3-flash-tts"),
+                       self.TTS("gemini-2.5-pro-preview-tts"), self.TTS("gemini-3-flash"), self.TTS("gemini-4-flash-tts", ("embedContent",))]
+        self.assertEqual(server._tts_candidates()[:2], ["gemini-3-flash-tts", "gemini-3-flash-preview-tts"])
+
+    def test_tts_model_override_skips_listing(self):
+        server.GEMINI_TTS_MODEL = "gemini-9-flash-tts"
+        server.speak({"text": self.TEXT})
+        self.assertIn("gemini-9-flash-tts:generateContent", [c for c in Fake.calls if c[0] == "POST"][0][1])
+        self.assertFalse(any(c[0] == "GET" for c in Fake.calls))
+
+    def test_tts_falls_back_to_next_model(self):
+        Fake.tts = "503first"; Fake.models = [self.TTS("gemini-3-flash-tts"), self.TTS("gemini-2.5-flash-preview-tts")]
+        self.assertEqual(server.speak({"text": self.TEXT})[:4], b"RIFF")
+        self.assertTrue(any("2.5-flash-preview-tts:" in c[1] for c in Fake.calls if c[0] == "POST"))
+
+    def test_tts_errors_are_explained(self):
+        Fake.models = [self.TTS("gemini-3-flash-tts")]
+        for mode, word in (("429", "Limite della voce"), ("403", "chiave"), ("500", "non risponde"), ("noaudio", "non ha prodotto audio")):
+            Fake.tts = mode; server.TTS_CACHE.clear()
+            with self.assertRaisesRegex(ValueError, word): server.speak({"text": self.TEXT})
+
+    def test_tts_no_model(self):
+        Fake.models = [self.TTS("gemini-3-flash")]
+        with self.assertRaisesRegex(ValueError, "Nessun modello vocale"): server.speak({"text": self.TEXT})
+
+    def test_tts_cache_and_validation(self):
+        Fake.models = [self.TTS("gemini-3-flash-tts")]
+        server.speak({"text": self.TEXT}); n = len(Fake.calls); server.speak({"text": self.TEXT + "  "})
+        self.assertEqual(len(Fake.calls), n)                           # stesso testo = niente nuova richiesta a Google
+        for bad in ({}, {"text": 5}, {"text": "corto"}, {"text": "x" * 2501}, None):
+            with self.assertRaises(ValueError): server.speak(bad)
+        server.GEMINI_KEY = ""
+        with self.assertRaisesRegex(ValueError, "GEMINI_API_KEY"): server.speak({"text": self.TEXT})
+
+    def test_speak_route_returns_audio_and_json_errors(self):
+        import urllib.request
+        Fake.models = [self.TTS("gemini-3-flash-tts")]
+        def post(body):
+            req = urllib.request.Request("http://127.0.0.1:%d/api/speak" % self.app.server_port, data=json.dumps(body).encode(), method="POST")
+            with urllib.request.urlopen(req) as r: return r.headers["Content-Type"], r.read()
+        ct, data = post({"text": self.TEXT}); self.assertEqual(ct, "audio/wav"); self.assertEqual(data[:4], b"RIFF")
+        ct, data = post({"text": "x"}); self.assertIn("json", ct); self.assertFalse(json.loads(data)["ok"])
+
+    def test_google_hosts_resolve_ipv4_first(self):
+        import socket
+        v6, v4 = (socket.AF_INET6, 1, 6, "", ("::1", 443, 0, 0)), (socket.AF_INET, 1, 6, "", ("1.2.3.4", 443))
+        old = server._orig_getaddrinfo
+        server._orig_getaddrinfo = lambda host, *a, **k: [v6, v4]
+        try:
+            self.assertEqual(server._v4_first_getaddrinfo("generativelanguage.googleapis.com", 443)[0][0], socket.AF_INET)
+            self.assertEqual(server._v4_first_getaddrinfo("example.com", 443)[0][0], socket.AF_INET6)   # gli altri siti non cambiano
+        finally:
+            server._orig_getaddrinfo = old
 
     def test_empty_answer(self):
         Fake.mode = "empty"
@@ -166,7 +284,15 @@ class Explain(unittest.TestCase):
 
     def test_unreachable(self):
         server.GEMINI_BASE = "http://127.0.0.1:1/v1beta/"
-        with self.assertRaisesRegex(ValueError, "internet"): server.explain(self.b)
+        with self.assertRaisesRegex(ValueError, "non raggiungibile: .*(rifiutata|ConnectionRefused)"): server.explain(self.b)
+
+    def test_net_reason_names_the_cause_without_key(self):
+        import ssl, socket, urllib.error
+        self.assertIn("SSL", server.net_reason(urllib.error.URLError(ssl.SSLCertVerificationError("bad"))))
+        self.assertIn("DNS", server.net_reason(urllib.error.URLError(socket.gaierror(-2, "Name or service not known"))))
+        self.assertIn("40 secondi", server.net_reason(socket.timeout("timed out")))
+        self.assertIn("40 secondi", server.net_reason(urllib.error.URLError(TimeoutError("x"))))
+        self.assertIn("OSError", server.net_reason(OSError("boh")))
 
 
 class Route(unittest.TestCase):

@@ -318,6 +318,153 @@ def explain(body):
     return {"text": text, "cached": False}
 
 
+# ---------- Rete mobile: prova prima gli indirizzi IPv4 di Google (su molte reti mobili l'IPv6 non risponde e la richiesta resta appesa) ----------
+_orig_getaddrinfo = socket.getaddrinfo
+
+
+def _v4_first_getaddrinfo(host, *a, **k):
+    res = _orig_getaddrinfo(host, *a, **k)
+    if isinstance(host, str) and host.endswith("googleapis.com"):
+        res = sorted(res, key=lambda r: 0 if r[0] == socket.AF_INET else 1)
+    return res
+
+
+socket.getaddrinfo = _v4_first_getaddrinfo
+
+
+def aitest():
+    """python server.py --aitest : mostra dove si ferma la connessione a Gemini (senza stampare la chiave)."""
+    host = "generativelanguage.googleapis.com"
+    print("Chiave GEMINI_API_KEY presente:", "sì" if GEMINI_KEY else "NO")
+    try:
+        infos = _orig_getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+    except Exception as e:
+        print("DNS: FALLITO (%s: %s)" % (type(e).__name__, e)); return
+    for fam, name in ((socket.AF_INET, "IPv4"), (socket.AF_INET6, "IPv6")):
+        addrs = [i[4] for i in infos if i[0] == fam][:2]
+        if not addrs:
+            print("%s: nessun indirizzo" % name); continue
+        for ad in addrs:
+            t = time.time()
+            try:
+                socket.create_connection(ad[:2], timeout=8).close()
+                print("%s %s: connessione ok in %.1f s" % (name, ad[0], time.time() - t))
+            except Exception as e:
+                print("%s %s: FALLITA dopo %.1f s (%s)" % (name, ad[0], time.time() - t, type(e).__name__))
+    if GEMINI_KEY:
+        t = time.time()
+        try:
+            req = urllib.request.Request(GEMINI_BASE + "models?pageSize=5", headers={"x-goog-api-key": GEMINI_KEY})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                print("Richiesta con la chiave: ok (%d) in %.1f s" % (r.status, time.time() - t))
+        except urllib.error.HTTPError as e:
+            print("Richiesta con la chiave: risposta %d in %.1f s (%s)" % (e.code, time.time() - t, "chiave rifiutata" if e.code in (400, 401, 403) else "Google ha risposto"))
+        except Exception as e:
+            print("Richiesta con la chiave: FALLITA dopo %.1f s (%s)" % (time.time() - t, net_reason(e)))
+
+
+# ---------- Voce di Gemini (sintesi vocale): restituisce un file audio WAV ----------
+GEMINI_VOICE = os.environ.get("GEMINI_VOICE", "Kore")
+GEMINI_TTS_MODEL = os.environ.get("GEMINI_TTS_MODEL", "")
+TTS_CACHE = {}
+_TTSD = {"at": 0.0, "list": []}
+
+
+def _tts_candidates():
+    """Modelli vocali di Gemini disponibili per la chiave, dal più recente (a parità, meglio quello stabile del preview)."""
+    if re.fullmatch(r"[A-Za-z0-9.\-]{3,70}", GEMINI_TTS_MODEL or ""):
+        return [GEMINI_TTS_MODEL]
+    if time.time() - _TTSD["at"] > 6 * 3600 or not _TTSD["list"]:
+        req = urllib.request.Request(GEMINI_BASE + "models?pageSize=200", headers={"x-goog-api-key": GEMINI_KEY})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            ms = json.loads(r.read().decode("utf-8")).get("models", [])
+        c = []
+        for m in ms:
+            mm = re.fullmatch(r"models/(gemini-(\d+(?:\.\d+)?)-[a-z0-9\-]*tts)", m.get("name", ""))
+            if mm and "generateContent" in (m.get("supportedGenerationMethods") or []):
+                n = mm.group(1)
+                c.append(((float(mm.group(2)), "preview" not in n, "flash" in n and "lite" not in n), n))
+        c.sort(reverse=True)
+        _TTSD.update(at=time.time(), list=[n for _, n in c])
+    return list(_TTSD["list"])
+
+
+def wav_from_pcm(pcm, rate=24000):
+    import io, wave
+    b = io.BytesIO()
+    with wave.open(b, "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate); w.writeframes(pcm)
+    return b.getvalue()
+
+
+def speak(body):
+    if not GEMINI_KEY:
+        raise ValueError("Gemini non è attivo: manca la variabile GEMINI_API_KEY.")
+    text = body.get("text") if isinstance(body, dict) else None
+    if not isinstance(text, str):
+        raise ValueError("Testo mancante.")
+    text = re.sub(r"[\x00-\x1f\x7f]+", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    if not (20 <= len(text) <= 2500):
+        raise ValueError("Testo troppo corto o troppo lungo per la voce.")
+    voice = GEMINI_VOICE if re.fullmatch(r"[A-Za-z]{3,20}", GEMINI_VOICE or "") else "Kore"
+    key = "%s|%s|%s" % (voice, GEMINI_TTS_MODEL, text)
+    with CLOCK:
+        hit = TTS_CACHE.get(key)
+        if hit and time.time() - hit[0] < 3600:
+            return hit[1]
+    payload = {"contents": [{"parts": [{"text": "Leggi in italiano, con voce chiara e tono calmo e naturale: " + text}]}],
+               "generationConfig": {"responseModalities": ["AUDIO"],
+                                    "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}}}}
+    try:
+        models = _tts_candidates()
+        if not models:
+            raise ValueError("Nessun modello vocale di Gemini disponibile per questa chiave.")
+        doc, last = None, None
+        for m in models[:3]:
+            for attempt in (0, 1):
+                try:
+                    doc = _gemini_call(m, payload); break
+                except urllib.error.HTTPError as e:
+                    last = e
+                    if e.code in (500, 502, 503, 504) and attempt == 0:
+                        time.sleep(RETRY_WAIT); continue
+                    break
+            if doc is not None:
+                break
+            if last is not None and last.code in (401, 403):
+                raise last
+        if doc is None:
+            raise last
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            raise ValueError("Gemini ha rifiutato la richiesta vocale (%d): controlla la chiave." % e.code)
+        if e.code == 429:
+            raise ValueError("Limite della voce di Gemini raggiunto (sul piano gratuito è molto basso): riprova più tardi.")
+        raise ValueError("La voce di Gemini non risponde ora (errore %d)." % e.code)
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        raise ValueError("Voce di Gemini non raggiungibile: %s" % net_reason(e))
+    import base64
+    pcm, mime = None, ""
+    for p in ((doc.get("candidates") or [{}])[0].get("content") or {}).get("parts", []):
+        d = p.get("inlineData") or p.get("inline_data") if isinstance(p, dict) else None
+        if d and d.get("data"):
+            pcm, mime = base64.b64decode(d["data"]), (d.get("mimeType") or d.get("mime_type") or "")
+            break
+    if not pcm:
+        raise ValueError("Gemini non ha prodotto audio. Riprova.")
+    if "wav" in mime.lower():
+        wav = pcm
+    else:
+        m = re.search(r"rate=(\d{4,6})", mime)
+        wav = wav_from_pcm(pcm, int(m.group(1)) if m else 24000)
+    with CLOCK:
+        if len(TTS_CACHE) >= 10:
+            TTS_CACHE.pop(min(TTS_CACHE, key=lambda k: TTS_CACHE[k][0]))
+        TTS_CACHE[key] = (time.time(), wav)
+    return wav
+
+
 # ---------- Alpaca: prezzo pre-market / after-hours (chiavi nelle variabili d'ambiente di Render) ----------
 ALPACA_ID = os.environ.get("ALPACA_KEY_ID", "")
 ALPACA_SECRET = os.environ.get("ALPACA_SECRET_KEY", "")
@@ -836,6 +983,20 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, json.dumps({"ok": False, "error": str(e)}))
             except Exception as e:
                 return self.send(200, json.dumps({"ok": False, "error": "Errore interno: %s" % type(e).__name__}))
+        if path == "/api/speak":
+            if PASSWORD and self.headers.get("X-Pass", "") != PASSWORD:
+                return self.send(401, json.dumps({"error": "Password errata."}))
+            if too_many(self.ip()):
+                return self.send(429, json.dumps({"error": "Troppe richieste: aspetta un minuto."}))
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+                if n > 6000:
+                    raise ValueError("Richiesta troppo grande.")
+                return self.send(200, speak(json.loads(self.rfile.read(n).decode("utf-8"))), "audio/wav")
+            except ValueError as e:
+                return self.send(200, json.dumps({"ok": False, "error": str(e)}))
+            except Exception as e:
+                return self.send(200, json.dumps({"ok": False, "error": "Errore interno: %s" % type(e).__name__}))
         if path != "/api/analyse":
             return self.send(404, json.dumps({"error": "non trovato"}))
         if PASSWORD and self.headers.get("X-Pass", "") != PASSWORD:
@@ -956,6 +1117,9 @@ class H(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    import sys
+    if "--aitest" in sys.argv:
+        aitest(); sys.exit(0)
     port = int(os.environ.get("PORT", "8000"))
     print("OptionsLens in ascolto sulla porta", port, flush=True)
     ThreadingHTTPServer(("0.0.0.0", port), H).serve_forever()

@@ -304,10 +304,35 @@ async function alpFetch(sym,force){
 /* voce e commento: "Leggimi" legge il riassunto costruito dall'app, "Spiegami" chiede un commento a Gemini */
 window.__ex=window.__ex||{};
 const SPK=()=>"speechSynthesis" in window&&"SpeechSynthesisUtterance" in window;
-function stopSay(){try{speechSynthesis.cancel()}catch(e){}window.__say=null;document.querySelectorAll("[data-say]").forEach(b=>b.textContent=b.dataset.lbl)}
-function say(text,btn){
-  if(!SPK())return;
+function stopSay(){try{speechSynthesis.cancel()}catch(e){}
+  if(window.__audio){try{window.__audio.pause()}catch(e){}window.__audio=null}
+  window.__say=null;document.querySelectorAll("[data-say]").forEach(b=>b.textContent=b.dataset.lbl)}
+const CANSAY=()=>SPK()||!!META.ai;
+const voiceGem=()=>!!META.ai&&ls("ol_voice","gemini")!=="phone";
+function vnote(m){const n=$("bx_note");if(n)n.textContent=m||""}
+window.__au=window.__au||{};
+async function gemAudio(text){                       // voce di Gemini: il server restituisce un file audio; lo teniamo in memoria per riascoltarlo senza richiederlo
+  if(window.__au[text])return window.__au[text];
+  const h=hdrs();h["Content-Type"]="application/json";
+  const r=await fetch("/api/speak",{method:"POST",headers:h,body:JSON.stringify({text})});
+  if(!(r.headers.get("content-type")||"").includes("audio")){let j={};try{j=await r.json()}catch(e){}throw new Error(j.error||"voce non disponibile")}
+  const u=URL.createObjectURL(await r.blob());window.__au[text]=u;return u;
+}
+async function say(text,btn){
   const was=btn&&window.__say===btn.id;stopSay();if(was)return;
+  vnote("");
+  if(voiceGem()&&btn){
+    const id=btn.id;window.__say=id;btn.textContent="Preparo la voce…";
+    try{
+      const url=await gemAudio(text);if(window.__say!==id)return;
+      const a=new Audio(url);window.__audio=a;a.onended=a.onerror=()=>{if(window.__audio===a)stopSay()};
+      await a.play();if(window.__say===id)btn.textContent="■ Ferma";return;
+    }catch(e){if(window.__say!==id)return;window.__audio=null;vnote("Voce di Gemini non disponibile: "+e.message+" Uso quella del telefono.")}
+  }
+  phoneSay(text,btn);
+}
+function phoneSay(text,btn){
+  if(!SPK())return;
   const parts=text.replace(/\s+/g," ").match(/[^.!?]+[.!?]*/g)||[text];
   const v=(speechSynthesis.getVoices()||[]).filter(x=>/^it/i.test(x.lang));
   window.__say=btn?btn.id:null;if(btn)btn.textContent="■ Ferma";
@@ -318,11 +343,13 @@ function say(text,btn){
 function esc(s){return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;")}
 function briefCard(r,sel,exps,EXP){
   const b=(r.briefs||{})[sel];if(!b)return "";
-  const k=r.symbol+"|"+sel,ex=window.__ex[k],can=SPK();
+  const k=r.symbol+"|"+sel,ex=window.__ex[k],can=CANSAY();
   const ai=META.ai?`<button id="bx_ai" class="sec" data-lbl="✨ Spiegami">✨ Spiegami</button>`:"";
   return `<div class="card"><b>Ascolta o fatti spiegare</b>
    <select id="bx_sel" style="margin-top:8px">${exps.map(e=>{const x=EXP.find(z=>z.exp==e);return `<option value="${e}" ${e==sel?"selected":""}>${e}${x?" · "+x.dte+" gg":""}</option>`}).join("")}</select>
    <div class="btns">${can?`<button id="bx_say" data-say="1" data-lbl="🔊 Leggimi">🔊 Leggimi</button>`:""}${ai}</div>
+   ${META.ai?`<div class="mut" style="margin-top:8px">Voce: <select id="bx_voice" style="width:auto;display:inline-block;padding:6px 8px"><option value="gemini">Gemini (più naturale, serve internet)</option><option value="phone">Telefono (gratis, anche offline)</option></select></div>`:""}
+   <div class="mut" id="bx_note" style="margin-top:6px"></div>
    ${can?"":'<div class="mut" style="margin-top:8px">Questo browser non ha la sintesi vocale: puoi solo leggere il testo.</div>'}
    ${META.ai?"":'<div class="mut" style="margin-top:8px">Il commento con Gemini è spento: per attivarlo serve la chiave GEMINI_API_KEY (vedi README).</div>'}
    <div class="say" id="bx_txt">${esc(b.text)}</div>
@@ -331,11 +358,12 @@ function briefCard(r,sel,exps,EXP){
 }
 function exHtml(ex){
   if(ex.error)return `<div class="bad" style="margin-top:10px">${ex.error}</div>`;
-  return `<div style="margin-top:12px;border-top:1px solid var(--line);padding-top:10px"><div class="mut">✨ Ipotesi di Gemini${ex.cached?" (già richiesto poco fa)":""}</div><div class="say" id="bx_extxt">${esc(ex.text)}</div>${SPK()?`<div class="btns"><button id="bx_exsay" class="sec" data-say="1" data-lbl="🔊 Leggi il commento">🔊 Leggi il commento</button></div>`:""}</div>`;
+  return `<div style="margin-top:12px;border-top:1px solid var(--line);padding-top:10px"><div class="mut">✨ Ipotesi di Gemini${ex.cached?" (già richiesto poco fa)":""}</div><div class="say" id="bx_extxt">${esc(ex.text)}</div>${CANSAY()?`<div class="btns"><button id="bx_exsay" class="sec" data-say="1" data-lbl="🔊 Leggi il commento">🔊 Leggi il commento</button></div>`:""}</div>`;
 }
 function briefWire(r,sel,saved){
   const b=(r.briefs||{})[sel];if(!b)return;
   const bs=$("bx_sel");if(bs)bs.onchange=()=>{stopSay();window.__exp=bs.value;show(LAST,saved)};
+  const bv=$("bx_voice");if(bv){bv.value=voiceGem()?"gemini":"phone";bv.onchange=()=>{stopSay();lsset("ol_voice",bv.value)}}
   const s=$("bx_say");if(s){if(window.__say==="bx_say")s.textContent="■ Ferma";s.onclick=()=>say(b.text,s)}
   const wireEx=()=>{const e=$("bx_exsay"),t=$("bx_extxt");if(e&&t){if(window.__say==="bx_exsay")e.textContent="■ Ferma";e.onclick=()=>say(t.textContent,e)}};wireEx();
   const a=$("bx_ai");if(a)a.onclick=async()=>{
