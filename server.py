@@ -214,17 +214,32 @@ def net_reason(e):
     if isinstance(r, socket.gaierror):
         return "il telefono non riesce a trovare l'indirizzo di Google (DNS). Controlla internet o disattiva VPN e DNS privato."
     if isinstance(r, (socket.timeout, TimeoutError)):
-        return "nessuna risposta entro 40 secondi (rete lenta o bloccata)."
+        return "nessuna risposta in tempo (il modello o la rete sono lenti): ho provato anche modelli più leggeri."
     if isinstance(r, ConnectionRefusedError):
         return "connessione rifiutata (rete, VPN o blocco dati in background per Termux)."
     return "%s: %s" % (type(r).__name__, str(r)[:120])
 
 
-def _gemini_call(model, payload):
+GEMINI_TIMEOUT = 25      # secondi di attesa per ogni tentativo di testo: oltre, si passa a un modello più leggero
+
+
+def _gemini_call(model, payload, timeout=None):
     req = urllib.request.Request(GEMINI_BASE + "models/%s:generateContent" % model, data=json.dumps(payload).encode("utf-8"),
                                  headers={"Content-Type": "application/json", "x-goog-api-key": GEMINI_KEY})
-    with urllib.request.urlopen(req, timeout=40) as r:
+    with urllib.request.urlopen(req, timeout=timeout or GEMINI_TIMEOUT) as r:
         return json.loads(r.read().decode("utf-8"))
+
+
+def _gemini_post(model, payload):
+    """Testo: prima senza 'ragionamento' (i modelli recenti ci mettono decine di secondi); se il modello non lo accetta (400) riprova com'era."""
+    p = json.loads(json.dumps(payload))
+    p.setdefault("generationConfig", {})["thinkingConfig"] = {"thinkingBudget": 0}
+    try:
+        return _gemini_call(model, p)
+    except urllib.error.HTTPError as e:
+        if e.code == 400:
+            return _gemini_call(model, payload)
+        raise
 
 
 RETRY_WAIT = 2.0
@@ -251,9 +266,14 @@ def _gemini_discover():
     return _DISC["flash"], _DISC["lite"]
 
 
+def _is_timeout(e):
+    r = getattr(e, "reason", e)
+    return isinstance(r, (socket.timeout, TimeoutError))
+
+
 def _gemini_generate(payload, primary):
-    """Prova il modello scelto; se Google è sovraccarico (500-504) riprova una volta, poi passa ad altri modelli Flash.
-    Per errori di chiave (400/401/403) non insiste. Con GEMINI_MODEL impostato non cambia modello."""
+    """Prova il modello scelto. Se Google è sovraccarico (500-504) riprova una volta; se non risponde in tempo o è sovraccarico/limitato,
+    passa a un modello più leggero e poi agli altri Flash. Per errori di chiave (401/403) non insiste. Con GEMINI_MODEL impostato non cambia modello."""
     queue, tried, last, loaded = [primary], [], None, False
     while queue:
         m = queue.pop(0)
@@ -262,22 +282,35 @@ def _gemini_generate(payload, primary):
         tried.append(m)
         for attempt in (0, 1):
             try:
-                return _gemini_call(m, payload)
+                return _gemini_post(m, payload)
             except urllib.error.HTTPError as e:
                 last = e
                 if e.code in (500, 502, 503, 504) and attempt == 0:
                     time.sleep(RETRY_WAIT)
                     continue
                 break
-        if last.code in (400, 401, 403):
+            except (urllib.error.URLError, TimeoutError, OSError) as e:
+                if not _is_timeout(e):
+                    raise
+                last = e
+                break
+        code = getattr(last, "code", None)
+        if code in (400, 401, 403):
             raise last
-        if last.code in (404, 429, 500, 502, 503, 504) and not GEMINI_MODEL and not loaded:
+        if (code is None or code in (404, 429, 500, 502, 503, 504)) and not GEMINI_MODEL and not loaded:
             loaded = True
             try:
-                queue += [x for x in _gemini_discover() if x]
+                flash, lite = _gemini_discover()
+                queue += [x for x in (lite, flash) if x]       # prima il leggero: risponde in pochi secondi
             except Exception:
                 pass
     raise last
+
+
+def explain_payload(facts_json):
+    return {"systemInstruction": {"parts": [{"text": EXPLAIN_SYSTEM}]},
+            "contents": [{"role": "user", "parts": [{"text": "Dati calcolati dall'app (JSON). Scrivi il commento:\n" + facts_json}]}],
+            "generationConfig": {"temperature": 0.3, "maxOutputTokens": 2000}}
 
 
 def explain(body):
@@ -289,9 +322,7 @@ def explain(body):
         hit = EXPLAIN_CACHE.get(key)
         if hit and time.time() - hit[0] < 600:
             return {"text": hit[1], "cached": True}
-    payload = {"systemInstruction": {"parts": [{"text": EXPLAIN_SYSTEM}]},
-               "contents": [{"role": "user", "parts": [{"text": "Dati calcolati dall'app (JSON). Scrivi il commento:\n" + key}]}],
-               "generationConfig": {"temperature": 0.3, "maxOutputTokens": 2000}}
+    payload = explain_payload(key)
     model = GEMINI_MODEL if re.fullmatch(r"[A-Za-z0-9.\-]{3,60}", GEMINI_MODEL or "") else "gemini-flash-latest"
     try:
         doc = _gemini_generate(payload, model)
@@ -361,6 +392,39 @@ def aitest():
             print("Richiesta con la chiave: risposta %d in %.1f s (%s)" % (e.code, time.time() - t, "chiave rifiutata" if e.code in (400, 401, 403) else "Google ha risposto"))
         except Exception as e:
             print("Richiesta con la chiave: FALLITA dopo %.1f s (%s)" % (time.time() - t, net_reason(e)))
+            return
+        # prove di generazione del testo: dicono quale modello è lento e se il "ragionamento" è la causa
+        facts = json.dumps({"symbol": "NVDA", "spot": 123.5, "scadenza": "2026-12-25", "sd1_basso": 114.0, "sd1_alto": 133.0, "sd2_basso": 104.0,
+                            "sd2_alto": 143.0, "put_wall": 120.0, "call_wall": 125.0, "max_pain": 124.0, "zero_gamma": 116.5, "gex_netto_mln": 7.1,
+                            "put_call_volumi": 0.64, "lettura_flussi_catena": "neutro / misto"}, sort_keys=True)
+        short = {"contents": [{"parts": [{"text": "Rispondi solo con la parola ok."}]}]}
+        real = explain_payload(facts)
+        try:
+            flash, lite = _gemini_discover()
+        except Exception:
+            flash = lite = None
+        print("Modelli trovati: flash=%s  flash-lite=%s" % (flash, lite))
+
+        def prova(label, model, payload, think_off):
+            p = json.loads(json.dumps(payload))
+            if think_off:
+                p.setdefault("generationConfig", {})["thinkingConfig"] = {"thinkingBudget": 0}
+            t0 = time.time()
+            try:
+                d = _gemini_call(model, p, 45)
+                txt = " ".join(x.get("text", "") for x in ((d.get("candidates") or [{}])[0].get("content") or {}).get("parts", []) if isinstance(x, dict))
+                print("  %s: ok in %.1f s (%d caratteri)" % (label, time.time() - t0, len(txt)))
+            except urllib.error.HTTPError as e:
+                print("  %s: Google risponde %d dopo %.1f s" % (label, e.code, time.time() - t0))
+            except Exception as e:
+                print("  %s: FALLITO dopo %.1f s (%s)" % (label, time.time() - t0, net_reason(e)))
+        base = "gemini-flash-latest"
+        print("Prove di testo (attesa massima 45 s ciascuna):")
+        prova(base + ", frase breve, senza ragionamento", base, short, True)
+        prova(base + ", richiesta vera, senza ragionamento", base, real, True)
+        prova(base + ", richiesta vera, CON ragionamento", base, real, False)
+        if lite:
+            prova(lite + ", richiesta vera, senza ragionamento", lite, real, True)
 
 
 # ---------- Voce di Gemini (sintesi vocale): restituisce un file audio WAV ----------
@@ -424,7 +488,7 @@ def speak(body):
         for m in models[:3]:
             for attempt in (0, 1):
                 try:
-                    doc = _gemini_call(m, payload); break
+                    doc = _gemini_call(m, payload, 60); break
                 except urllib.error.HTTPError as e:
                     last = e
                     if e.code in (500, 502, 503, 504) and attempt == 0:
