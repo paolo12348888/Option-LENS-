@@ -173,7 +173,7 @@ EXPLAIN_CACHE = {}
 EXPLAIN_SYSTEM = (
     "Sei un analista di opzioni che commenta dati GIÀ CALCOLATI da un'app, per un operatore esperto che decide da solo se seguire o no la tua ipotesi. "
     "Puoi e devi esprimere un'ipotesi direzionale e possibili segnali, ma solo come scenari condizionati. Regole: "
-    "1) usa solo i numeri forniti, non inventarne e non citare notizie, utili, eventi o dati che non ti sono stati dati; "
+    "1) usa solo i numeri forniti, non inventarne e non citare notizie, utili, eventi o dati che non ti sono stati dati; non citare gruppi di dati assenti; "
     "2) dai un'inclinazione (rialzista, ribassista o neutra) con una fiducia bassa, media o alta, e dì quali dati la sostengono "
     "(posizione del prezzo rispetto a put wall e call wall, segno della gamma netta, zero gamma, max pain, rapporto put call, skew, lettura dei flussi); "
     "se i dati sono in contrasto o troppo scarsi, dì che non c'è un vantaggio chiaro invece di forzare una direzione; "
@@ -181,8 +181,14 @@ EXPLAIN_SYSTEM = (
     "(muri, max pain, zero gamma, fasce di deviazione standard), e possibili segnali in forma 'se il prezzo fa X allora lo scenario cambia'; "
     "4) se un livello è oltre la seconda deviazione standard dì che è poco raggiungibile entro la scadenza; "
     "5) non promettere esiti, non usare toni di certezza, non indicare dimensioni di posizione né leva; "
-    "6) rispondi in italiano, in prosa semplice, senza elenchi, senza markdown e senza asterischi, al massimo 170 parole, adatto a essere letto ad alta voce; "
-    "7) chiudi con una frase breve: è un'ipotesi basata su livelli e dati ritardati, la decisione resta all'operatore.")
+    "6) se ci sono dati di volatilità: iv_30g è la IV a circa 30 giorni, rv10 rv20 rv60 sono le volatilità realizzate, iv_su_rv20 sopra 1,3 indica premio alto e sotto 0,95 premio sottile, "
+    "skew25 positivo significa put più care delle call, term_front_30g positivo significa IV vicina sopra quella a 30 giorni; usali per dire se i premi sono ricchi o sottili e quanto sono credibili le fasce a deviazione standard; "
+    "7) se ci sono dati di normalità (norm_*): code pesanti, asimmetria dei giorni estremi o una IV che non descrive i movimenti recenti rendono le fasce a 2 deviazioni standard meno prudenti, e dillo; "
+    "se il test non rileva nulla di chiaro, ricorda che con 250 giorni vede poco le code moderate; "
+    "8) se ci sono dati Wyckoff (wy_*): è la lettura più soggettiva, basata sul grafico giornaliero e non sulla scadenza; usala solo come contesto e mai per fissare l'obiettivo; "
+    "9) dai più peso ai livelli delle opzioni della scadenza, poi alla volatilità e alla normalità, per ultimo a Wyckoff; se queste letture si contraddicono, dillo apertamente e abbassa la fiducia; "
+    "10) rispondi in italiano, in prosa semplice, senza elenchi, senza markdown e senza asterischi, al massimo 220 parole, adatto a essere letto ad alta voce; "
+    "11) chiudi con una frase breve: è un'ipotesi basata su livelli e dati ritardati, la decisione resta all'operatore.")
 
 
 def clean_facts(body):
@@ -203,6 +209,7 @@ def clean_facts(body):
         out["crypto"] = f["crypto"]
     if "spot" not in out or "scadenza" not in out:
         raise ValueError("Dati incompleti.")
+    out.update(opt.clean_extra(f))
     return out
 
 
@@ -1069,6 +1076,17 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, json.dumps({"ok": False, "error": str(e)}))
             except Exception as e:
                 return self.send(200, json.dumps({"ok": False, "error": "Errore interno: %s" % type(e).__name__}))
+        if path == "/api/extra":
+            if PASSWORD and self.headers.get("X-Pass", "") != PASSWORD:
+                return self.send(401, json.dumps({"error": "Password errata."}))
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+                if n > 8000:
+                    raise ValueError("Richiesta troppo grande.")
+                body = json.loads(self.rfile.read(n).decode("utf-8"))
+                return self.send(200, json.dumps({"ok": True, "text": opt.extra_text(opt.clean_extra(body.get("facts") if isinstance(body, dict) else None))}))
+            except Exception as e:
+                return self.send(200, json.dumps({"ok": False, "error": str(e) if isinstance(e, ValueError) else "Errore interno"}))
         if path == "/api/speak":
             if PASSWORD and self.headers.get("X-Pass", "") != PASSWORD:
                 return self.send(401, json.dumps({"error": "Password errata."}))

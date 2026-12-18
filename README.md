@@ -32,3 +32,8 @@ Web Service, Build Command `echo ok`, Start Command `python server.py`. Variabil
 
 ## Limiti
 Il CBOE non dà il mercato notturno e non dice chi compra o vende: la "lettura" è un indizio sui volumi, non sulle intenzioni dei grandi operatori. L'open interest si aggiorna una volta al giorno.
+
+### Disamina completa (volatilità, χ², Wyckoff)
+Leggimi e Spiegami usano, oltre ai livelli delle opzioni, anche il contesto di volatilità (IV contro realizzata, skew, percentili), la normalità dei rendimenti (χ², code, asimmetria, calibrazione della IV) e il flusso di Wyckoff.
+Pesi: livelli delle opzioni, poi volatilità/χ² (dicono quanto fidarsi di bande σ e muri), per ultimo Wyckoff (la lettura più soggettiva). Se si contraddicono, Gemini lo dice e abbassa la fiducia.
+Questi dati compaiono solo dopo che le relative schede si sono caricate. Per le crypto Wyckoff non c'è. Endpoint: `POST /api/extra`.

@@ -341,9 +341,37 @@ function phoneSay(text,btn){
     if(i==parts.length-1)u.onend=u.onerror=()=>{if(window.__say===id)stopSay()};speechSynthesis.speak(u)})},80);
 }
 function esc(s){return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;")}
+window.__bxt=window.__bxt||{};window.__bxp=window.__bxp||{};
+const h32=s=>{let x=2166136261;for(let i=0;i<s.length;i++){x^=s.charCodeAt(i);x=Math.imul(x,16777619)}return (x>>>0).toString(36)};
+/* dati delle schede Volatilità, Normalità (χ²) e Wyckoff, se già letti: servono al riassunto parlato e a Gemini */
+function extraFacts(r){
+  const f={},v=r.volctx,X=window.__vc[r.symbol],W=window.__wy[r.symbol];
+  const put=(k,x)=>{if(x!=null&&isFinite(x))f[k]=+x};
+  if(v){put("iv_30g",v.atm_iv);put("skew25",v.skew25);put("ala_put10",v.wing_put);put("ala_call10",v.wing_call);put("term_front_30g",v.term);
+    const a=vhPct(r,0,v.atm_iv),b=vhPct(r,1,v.skew25);if(a&&a.p!=null){put("iv_percentile_storico",a.p);put("storico_giorni",a.n)}if(b&&b.p!=null)put("skew_percentile_storico",b.p)}
+  if(X&&X.ok){const j=X.j,t=j.touch,n=j.normality;
+    put("rv10",j.rv10);put("rv20",j.rv20);put("rv60",j.rv60);put("rv20_percentile_anno",j.rv20_pct);put("iv_su_rv20",j.ratio);put("premio_iv_rv20",j.vrp);
+    if(t){put("chiusure_oltre_1sd_pct",t.f1);put("chiusure_oltre_2sd_pct",t.f2);put("giorni_oltre_2sd",t.n2);put("giorni_campione_touch",t.n)}
+    if(n){put("norm_giorni",n.n);put("norm_asimmetria_valore",n.skew);put("norm_asimmetria_z",n.skew_z);put("norm_curtosi",n.kurt);put("norm_curtosi_z",n.kurt_z);
+      put("norm_giorni_sotto_meno2sd",n.tails.dn2);put("norm_giorni_sopra_piu2sd",n.tails.up2);put("norm_giorni_attesi_2sd_lato",n.tails.exp2);put("norm_giorni_oltre_3sd",n.tails.dn3+n.tails.up3);put("norm_chi2_forma_p",n.shape.p);
+      const al=n.alerts||[],kd=k=>al.find(a=>a.kind==k);
+      f.norm_code_pesanti=kd("code")?"si":"no";const as=kd("asimm");f.norm_asimmetria_estremi=!as?"nessuna":as.level=="bad"?"ribassi":"rialzi";
+      if(n.calib){put("norm_chi2_iv_p",n.calib.p);put("norm_realizzata_su_implicita",n.calib.ratio_sd);const iv=kd("iv");f.norm_iv=!iv?"ok":iv.level=="bad"?"sottostima":iv.level=="ok"?"sovrastima":"forma"}}}
+  if(W&&W.ok){const j=W.j,fl=j.flow||{};f.wy_fase=j.phase;f.wy_bias=j.bias;f.wy_fiducia=j.confidence;f.wy_trend=j.trend;put("wy_punteggio",j.score);put("wy_posizione_60g_pct",j.pos60);
+    put("wy_ret20_pct",fl.ret20);put("wy_quota_volume_rialzista_pct",fl.up_share);put("wy_forza_relativa_spy",fl.rs20);put("wy_volume_ultimo_su_media",fl.vol_last)}
+  return f}
+const xKey=r=>JSON.stringify(extraFacts(r));
+const fullText=(r,sel)=>{const b=(r.briefs||{})[sel];if(!b)return "";const x=window.__bxt[xKey(r)];return b.text+(x?" "+x:"")};
+async function ensureExtra(r){                      // il paragrafo parlato lo scrive il server, con le stesse regole e gli stessi numeri
+  const xf=extraFacts(r),xk=JSON.stringify(xf);if(!Object.keys(xf).length||window.__bxt[xk]!==undefined||window.__bxp[xk])return;
+  window.__bxp[xk]=1;
+  try{const hh=hdrs();hh["Content-Type"]="application/json";
+    const j=await (await fetch("/api/extra",{method:"POST",headers:hh,body:JSON.stringify({facts:xf})})).json();window.__bxt[xk]=j.ok?(j.text||""):""}
+  catch(e){window.__bxt[xk]=""}
+  delete window.__bxp[xk];if(LAST&&LAST.symbol===r.symbol)show(LAST)}
 function briefCard(r,sel,exps,EXP){
   const b=(r.briefs||{})[sel];if(!b)return "";
-  const k=r.symbol+"|"+sel,ex=window.__ex[k],can=CANSAY();
+  const xk=xKey(r),xt=window.__bxt[xk]||"",k=r.symbol+"|"+sel+"|"+h32(xk),ex=window.__ex[k],can=CANSAY();
   const ai=META.ai?`<button id="bx_ai" class="sec" data-lbl="✨ Spiegami">✨ Spiegami</button>`:"";
   return `<div class="card"><b>Ascolta o fatti spiegare</b>
    <select id="bx_sel" style="margin-top:8px">${exps.map(e=>{const x=EXP.find(z=>z.exp==e);return `<option value="${e}" ${e==sel?"selected":""}>${e}${x?" · "+x.dte+" gg":""}</option>`}).join("")}</select>
@@ -352,9 +380,9 @@ function briefCard(r,sel,exps,EXP){
    <div class="mut" id="bx_note" style="margin-top:6px"></div>
    ${can?"":'<div class="mut" style="margin-top:8px">Questo browser non ha la sintesi vocale: puoi solo leggere il testo.</div>'}
    ${META.ai?"":'<div class="mut" style="margin-top:8px">Il commento con Gemini è spento: per attivarlo serve la chiave GEMINI_API_KEY (vedi README).</div>'}
-   <div class="say" id="bx_txt">${esc(b.text)}</div>
+   <div class="say" id="bx_txt">${esc(b.text)}</div>${xt?`<div class="say" id="bx_xt">${esc(xt)}</div>`:""}
    <div id="bx_ex">${ex?exHtml(ex):""}</div>
-   <div class="mut" style="margin-top:8px">Il testo di sopra è costruito dall'app con i suoi numeri, senza previsioni. Il commento di Gemini, se lo chiedi, parte dagli stessi numeri ma è un'ipotesi scritta da un'intelligenza artificiale, con inclinazione, obiettivo e livello che la invalida: può sbagliare, quindi controlla i valori e decidi tu.</div></div>`;
+   <div class="mut" style="margin-top:8px">Il testo di sopra è costruito dall'app con i suoi numeri, senza previsioni, e comprende volatilità, normalità dei rendimenti e Wyckoff quando sono già stati letti. Il commento di Gemini, se lo chiedi, parte dagli stessi numeri ma è un'ipotesi scritta da un'intelligenza artificiale, con inclinazione, obiettivo e livello che la invalida: può sbagliare, quindi controlla i valori e decidi tu.</div></div>`;
 }
 function exHtml(ex){
   if(ex.error)return `<div class="bad" style="margin-top:10px">${ex.error}</div>`;
@@ -362,14 +390,15 @@ function exHtml(ex){
 }
 function briefWire(r,sel,saved){
   const b=(r.briefs||{})[sel];if(!b)return;
+  ensureExtra(r);
   const bs=$("bx_sel");if(bs)bs.onchange=()=>{stopSay();window.__exp=bs.value;show(LAST,saved)};
   const bv=$("bx_voice");if(bv){bv.value=voiceGem()?"gemini":"phone";bv.onchange=()=>{stopSay();lsset("ol_voice",bv.value)}}
-  const s=$("bx_say");if(s){if(window.__say==="bx_say")s.textContent="■ Ferma";s.onclick=()=>say(b.text,s)}
+  const s=$("bx_say");if(s){if(window.__say==="bx_say")s.textContent="■ Ferma";s.onclick=()=>say(fullText(r,sel),s)}
   const wireEx=()=>{const e=$("bx_exsay"),t=$("bx_extxt");if(e&&t){if(window.__say==="bx_exsay")e.textContent="■ Ferma";e.onclick=()=>say(t.textContent,e)}};wireEx();
   const a=$("bx_ai");if(a)a.onclick=async()=>{
-    stopSay();a.disabled=true;a.textContent="Scrivo…";const k=r.symbol+"|"+sel;
+    stopSay();a.disabled=true;a.textContent="Scrivo…";const xf=extraFacts(r),k=r.symbol+"|"+sel+"|"+h32(JSON.stringify(xf));
     try{const h=hdrs();h["Content-Type"]="application/json";
-      const j=await (await fetch("/api/explain",{method:"POST",headers:h,body:JSON.stringify({facts:b.facts})})).json();
+      const j=await (await fetch("/api/explain",{method:"POST",headers:h,body:JSON.stringify({facts:Object.assign({},b.facts,xf)})})).json();
       window.__ex[k]=j.ok?{text:j.text,cached:j.cached}:{error:j.error||"errore"}}
     catch(e){window.__ex[k]={error:"Server non raggiungibile."}}
     a.disabled=false;a.textContent=a.dataset.lbl;$("bx_ex").innerHTML=exHtml(window.__ex[k]);wireEx();

@@ -325,6 +325,90 @@ def make_brief(symbol, spot, trade_date, crypto, p, label, skew=None, pc_all=Non
     return {"text": " ".join(t), "facts": {k: v for k, v in facts.items() if v is not None}}
 
 
+# ---------- Dati aggiuntivi per il commento: contesto di volatilità, normalità dei rendimenti (χ²), Wyckoff ----------
+EXTRA_NUM = ("iv_30g", "skew25", "ala_put10", "ala_call10", "term_front_30g", "rv10", "rv20", "rv60", "rv20_percentile_anno", "iv_su_rv20",
+             "premio_iv_rv20", "chiusure_oltre_1sd_pct", "chiusure_oltre_2sd_pct", "giorni_oltre_2sd", "giorni_campione_touch",
+             "iv_percentile_storico", "skew_percentile_storico", "storico_giorni", "norm_giorni", "norm_asimmetria_valore", "norm_asimmetria_z",
+             "norm_curtosi", "norm_curtosi_z", "norm_giorni_sotto_meno2sd", "norm_giorni_sopra_piu2sd", "norm_giorni_attesi_2sd_lato",
+             "norm_giorni_oltre_3sd", "norm_chi2_forma_p", "norm_chi2_iv_p", "norm_realizzata_su_implicita", "wy_punteggio", "wy_ret20_pct",
+             "wy_quota_volume_rialzista_pct", "wy_forza_relativa_spy", "wy_volume_ultimo_su_media", "wy_posizione_60g_pct")
+WY_PHASES = ("Distribuzione (possibile)", "Rialzo con segnali di debolezza", "Rialzo (markup)", "Accumulazione (possibile)",
+             "Ribasso con segnali di forza", "Ribasso (markdown)", "Intervallo laterale / indefinito")
+EXTRA_ENUM = {"norm_code_pesanti": ("si", "no"), "norm_asimmetria_estremi": ("ribassi", "rialzi", "nessuna"),
+              "norm_iv": ("sottostima", "sovrastima", "forma", "ok"), "wy_fase": WY_PHASES, "wy_bias": ("rialzista", "ribassista", "neutro"),
+              "wy_fiducia": ("bassa", "media", "alta"), "wy_trend": ("su", "giu", "misto")}
+
+
+def clean_extra(f):
+    """Tiene solo i campi attesi, numeri finiti e valori di elenchi chiusi: nulla di libero passa da qui."""
+    out = {}
+    if not isinstance(f, dict):
+        return out
+    for k in EXTRA_NUM:
+        v = f.get(k)
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and abs(v) < 1e7:
+            out[k] = v
+    for k, ok in EXTRA_ENUM.items():
+        if f.get(k) in ok:
+            out[k] = f[k]
+    return out
+
+
+def extra_text(f):
+    """Paragrafo parlato con volatilità, normalità e Wyckoff, scritto solo con i numeri ricevuti e corto per essere ascoltato. '' se non c'è nulla."""
+    g = f.get
+    t = []
+    if g("iv_30g") is not None:
+        s = "Volatilità: IV a 30 giorni %s%%" % _it(f["iv_30g"], 1)
+        if g("rv20") is not None:
+            s += ", realizzata a 20 giorni %s%%" % _it(f["rv20"], 1)
+            q = g("iv_su_rv20")
+            if q is not None:
+                s += ", rapporto %s: %s" % (_it(q), "premio alto" if q >= 1.3 else "premio sottile" if q <= 0.95 else "premio nella norma")
+        t.append(s + ".")
+    if g("skew25") is not None:
+        t.append("Skew a 25 delta %s punti: %s." % (_it(f["skew25"], 1), "put più care delle call" if f["skew25"] > 0 else "call più care delle put"))
+    if g("term_front_30g") is not None and abs(f["term_front_30g"]) > 3:
+        t.append("IV vicina %s quella a 30 giorni: %s." % ("sopra" if f["term_front_30g"] > 0 else "sotto", "tensione a breve" if f["term_front_30g"] > 0 else "calma a breve"))
+    if g("iv_percentile_storico") is not None and g("storico_giorni"):
+        t.append("IV al %d° percentile dello storico salvato (%d giorni)." % (round(f["iv_percentile_storico"]), round(f["storico_giorni"])))
+    if g("chiusure_oltre_1sd_pct") is not None and g("giorni_campione_touch"):
+        t.append("Chiusure oltre 1 sigma %s%% (atteso 32), oltre 2 sigma %s%% (atteso 4,6)." % (_it(f["chiusure_oltre_1sd_pct"], 1), _it(g("chiusure_oltre_2sd_pct"), 1)))
+    if g("norm_giorni"):
+        s = "Rendimenti su %d giorni: asimmetria %s, curtosi %s" % (round(f["norm_giorni"]), _it(g("norm_asimmetria_valore")), _it(g("norm_curtosi"), 1))
+        if g("norm_giorni_sotto_meno2sd") is not None and g("norm_giorni_sopra_piu2sd") is not None:
+            s += "; giorni oltre meno 2 sigma %d, oltre più 2 sigma %d (attesi %s per lato)" % (
+                round(f["norm_giorni_sotto_meno2sd"]), round(f["norm_giorni_sopra_piu2sd"]), _it(g("norm_giorni_attesi_2sd_lato"), 1))
+        t.append(s + ".")
+        fl = []
+        if g("norm_code_pesanti") == "si":
+            fl.append("code più pesanti della normale, le fasce a 2 sigma sottostimano gli estremi")
+        if g("norm_asimmetria_estremi") == "ribassi":
+            fl.append("forti ribassi più frequenti dei forti rialzi")
+        elif g("norm_asimmetria_estremi") == "rialzi":
+            fl.append("forti rialzi più frequenti dei forti ribassi")
+        if g("norm_iv") == "sottostima":
+            fl.append("la IV sembra sottostimare il rischio realizzato")
+        elif g("norm_iv") == "sovrastima":
+            fl.append("la IV sembra alta rispetto ai movimenti recenti")
+        elif g("norm_iv") == "forma":
+            fl.append("la IV si adatta male alla forma dei movimenti recenti")
+        t.append(("Chi quadro: " + "; ".join(fl) + ".") if fl else "Chi quadro: nessuna deviazione chiara, ma il test vede poco le code moderate.")
+    if g("wy_fase"):
+        s = "Wyckoff, la lettura meno affidabile: fase %s" % f["wy_fase"]
+        if g("wy_bias"):
+            s += ", inclinazione %s" % f["wy_bias"] + (", fiducia %s" % f["wy_fiducia"] if g("wy_fiducia") else "")
+        extra = []
+        if g("wy_ret20_pct") is not None:
+            extra.append("20 sedute %s%%" % _it(f["wy_ret20_pct"], 1))
+        if g("wy_quota_volume_rialzista_pct") is not None:
+            extra.append("volume rialzista %d%%" % round(f["wy_quota_volume_rialzista_pct"]))
+        if g("wy_forza_relativa_spy") is not None:
+            extra.append("forza relativa sull'S&P 500 %s punti" % _it(f["wy_forza_relativa_spy"], 1))
+        t.append(s + ("; " + ", ".join(extra) if extra else "") + ".")
+    return " ".join(t)
+
+
 def analyse(doc, symbol, today=None):
     crypto = bool(doc.get("deribit"))
     ppy = 365.0 if crypto else 252.0              # giorni di negoziazione in un anno: le cripto scambiano sempre
